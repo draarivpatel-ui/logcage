@@ -505,3 +505,18 @@ test('record string output contains no terminal controls', () => {
   const output = sanitizeLogRecord({ x: 'a\x1b[31m\n\u2028b' });
   assertNoTerminalControls(output.x);
 });
+
+test('redactPaths and sensitiveKeys cover the standard Error fields', () => {
+  const error = Object.assign(new Error('private', { cause: 'why' }), { code: 'E1' });
+  const byPath = sanitizeLogRecord({ err: error }, { redactPaths: ['err.message', 'err.stack', 'err.cause'] });
+  assert.equal(byPath.err.message, '[REDACTED]');
+  assert.equal(byPath.err.stack, '[REDACTED]');
+  assert.equal(byPath.err.cause, '[REDACTED]');
+  assert.equal(byPath.err.code, 'E1');
+  assert.equal(sanitizeLogRecord(error, { sensitiveKeys: ['code'] }).code, '[REDACTED]');
+});
+
+test('redactPaths cover array and Set positions', () => {
+  assert.deepEqual(sanitizeLogRecord({ a: ['x', 'y'] }, { redactPaths: ['a.1'] }).a, ['x', '[REDACTED]']);
+  assert.deepEqual(sanitizeLogRecord({ a: new Set(['x', 'y']) }, { redactPaths: ['a.0'] }).a, ['[REDACTED]', 'y']);
+});

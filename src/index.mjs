@@ -1232,20 +1232,21 @@ const ERROR_STANDARD_PROPERTY_KEYS = new Set(['name', 'message', 'code', 'stack'
 
 function sanitizeErrorValue(value, depth, path, state, cfg) {
   const output = Object.create(null);
+  const hidden = (key) => cfg.sensitiveKeys.has(key) || pathIsRedacted(path.concat(key), cfg);
   const name = typeof value.name === 'string' ? value.name : 'Error';
   const message = typeof value.message === 'string' ? value.message : '';
-  setOutputKey(output, 'name', sanitizeAndRedactString(name, cfg));
-  setOutputKey(output, 'message', sanitizeAndRedactString(message, cfg));
+  setOutputKey(output, 'name', hidden('name') ? cfg.replacement : sanitizeAndRedactString(name, cfg));
+  setOutputKey(output, 'message', hidden('message') ? cfg.replacement : sanitizeAndRedactString(message, cfg));
   try {
     if ('code' in value && value.code !== undefined) {
-      setOutputKey(output, 'code', sanitizeValue(value.code, depth + 1, path.concat('code'), state, cfg));
+      setOutputKey(output, 'code', hidden('code') ? cfg.replacement : sanitizeValue(value.code, depth + 1, path.concat('code'), state, cfg));
     }
   } catch {
     setOutputKey(output, 'code', '[Unreadable]');
   }
   try {
     if (typeof value.stack === 'string' && value.stack.length > 0) {
-      setOutputKey(output, 'stack', sanitizeAndRedactString(value.stack, cfg));
+      setOutputKey(output, 'stack', hidden('stack') ? cfg.replacement : sanitizeAndRedactString(value.stack, cfg));
     }
   } catch {
     setOutputKey(output, 'stack', '[Unreadable]');
@@ -1254,7 +1255,7 @@ function sanitizeErrorValue(value, depth, path, state, cfg) {
     if ('errors' in value) {
       const errorsValue = value.errors;
       if (errorsValue !== undefined) {
-        setOutputKey(output, 'errors', sanitizeValue(errorsValue, depth + 1, path.concat('errors'), state, cfg));
+        setOutputKey(output, 'errors', hidden('errors') ? cfg.replacement : sanitizeValue(errorsValue, depth + 1, path.concat('errors'), state, cfg));
       }
     }
   } catch {
@@ -1262,7 +1263,7 @@ function sanitizeErrorValue(value, depth, path, state, cfg) {
   }
   try {
     if ('cause' in value) {
-      setOutputKey(output, 'cause', sanitizeValue(value.cause, depth + 1, path.concat('cause'), state, cfg));
+      setOutputKey(output, 'cause', hidden('cause') ? cfg.replacement : sanitizeValue(value.cause, depth + 1, path.concat('cause'), state, cfg));
     }
   } catch {
     setOutputKey(output, 'cause', '[Unreadable]');
@@ -1279,7 +1280,8 @@ function sanitizeArrayValue(value, depth, path, state, cfg) {
       output.push('[Truncated]');
       continue;
     }
-    output.push(sanitizeValue(value[i], depth + 1, path.concat(String(i)), state, cfg));
+    const childPath = path.concat(String(i));
+    output.push(pathIsRedacted(childPath, cfg) ? cfg.replacement : sanitizeValue(value[i], depth + 1, childPath, state, cfg));
   }
   if (value.length > cfg.maxArrayLength) output.push('[Truncated]');
   return output;
@@ -1293,7 +1295,8 @@ function sanitizeTypedArrayValue(value, depth, path, state, cfg) {
       output.push('[Truncated]');
       continue;
     }
-    output.push(sanitizeValue(value[i], depth + 1, path.concat(String(i)), state, cfg));
+    const childPath = path.concat(String(i));
+    output.push(pathIsRedacted(childPath, cfg) ? cfg.replacement : sanitizeValue(value[i], depth + 1, childPath, state, cfg));
   }
   if (value.length > cfg.maxArrayLength) output.push('[Truncated]');
   return output;
@@ -1335,7 +1338,8 @@ function sanitizeSetValue(value, depth, path, state, cfg) {
       output.push('[Truncated]');
       continue;
     }
-    output.push(sanitizeValue(entry, depth + 1, path.concat(String(count - 1)), state, cfg));
+    const childPath = path.concat(String(count - 1));
+    output.push(pathIsRedacted(childPath, cfg) ? cfg.replacement : sanitizeValue(entry, depth + 1, childPath, state, cfg));
   }
   if (value.size > cfg.maxArrayLength) output.push('[Truncated]');
   return output;
