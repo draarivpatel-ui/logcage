@@ -391,3 +391,19 @@ test('64 extra secrets over 100KB remain linear and bounded', () => {
   }
   assert.ok(best < 1500, '64-secret 100KB redaction best-of-three took ' + best.toFixed(3) + 'ms');
 });
+
+for (const unit of ['-', '_', '-_', 'token-']) {
+  test('redactSecrets stays fast on a long run of ' + JSON.stringify(unit), () => {
+    const text = unit.repeat(Math.ceil(20000 / unit.length));
+    const started = performance.now();
+    assert.equal(redactSecrets(text), text);
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 1000, `redaction took ${elapsed.toFixed(0)} ms`);
+  });
+}
+
+test('redactSecrets still finds a key after leading separators', () => {
+  for (const lead of ['--', '__', '-_', 'a-_', '_-_']) {
+    assert.equal(redactSecrets(lead + 'password=abc'), lead + 'password=' + R);
+  }
+});

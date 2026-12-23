@@ -899,12 +899,16 @@ function redactCookieHeaders(text, replacement) {
   return output;
 }
 
+function isKeySeparator(code) {
+  return code === 95 || code === 45;
+}
+
 function matchGenericSecretKey(text, index) {
   for (const canonical of GENERIC_SECRET_KEYS) {
     let ti = index;
     let ki = 0;
     while (ki < canonical.length) {
-      while (ti < text.length && (text.charCodeAt(ti) === 95 || text.charCodeAt(ti) === 45)) ti += 1;
+      while (ti < text.length && isKeySeparator(text.charCodeAt(ti))) ti += 1;
       if (ti >= text.length) break;
       if (asciiLower(text[ti]) !== canonical[ki]) break;
       ti += 1;
@@ -922,8 +926,21 @@ function matchGenericSecretKey(text, index) {
 function redactGenericKeyValues(text, replacement) {
   let output = '';
   let index = 0;
+  let separatorEnd = 0;
+  let separatorMatch = null;
   while (index < text.length) {
-    const keyMatch = matchGenericSecretKey(text, index);
+    let keyMatch;
+    if (isKeySeparator(text.charCodeAt(index))) {
+      // Every start inside one run of separators finds the same key, so look once per run.
+      if (index >= separatorEnd) {
+        separatorEnd = index + 1;
+        while (separatorEnd < text.length && isKeySeparator(text.charCodeAt(separatorEnd))) separatorEnd += 1;
+        separatorMatch = matchGenericSecretKey(text, separatorEnd);
+      }
+      keyMatch = separatorMatch;
+    } else {
+      keyMatch = matchGenericSecretKey(text, index);
+    }
     if (!keyMatch || !isAsciiWordBoundaryBefore(text, index)) {
       output += text[index];
       index += 1;
