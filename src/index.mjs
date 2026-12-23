@@ -682,9 +682,9 @@ function secretVariants(secret) {
   return variants;
 }
 
-function redactExtraSecrets(text, cfg) {
+function redactExtraSecrets(text, cfg, minLength) {
   const patterns = [];
-  for (const secret of cfg.extraSecrets) patterns.push(...secretVariants(secret));
+  for (const secret of cfg.extraSecrets) if (secret.length >= minLength) patterns.push(...secretVariants(secret));
   patterns.sort((a, b) => b.value.length - a.value.length || a.priority - b.priority);
   let output = text;
   for (const pattern of patterns) output = replaceExactAll(output, pattern.value, cfg.replacement, pattern.percentEncoded);
@@ -1128,14 +1128,16 @@ function applyOptionalPii(text, cfg) {
 }
 
 function redactSecretsCore(text, cfg) {
-  let output = text;
+  // Whole caller secrets go first, because a detector could replace only part of one.
+  // Short ones wait, because they could break up a token that a detector knows.
+  let output = redactExtraSecrets(text, cfg, 8);
   output = redactPemBlocks(output, cfg.replacement);
   output = redactUrlCredentials(output, cfg.replacement);
   output = redactAuthSchemeTokens(output, cfg.replacement);
   output = redactCookieHeaders(output, cfg.replacement);
   output = redactGenericKeyValues(output, cfg.replacement);
   output = redactVendorTokens(output, cfg.replacement);
-  output = redactExtraSecrets(output, cfg);
+  output = redactExtraSecrets(output, cfg, 1);
   output = applyOptionalPii(output, cfg);
   return output;
 }

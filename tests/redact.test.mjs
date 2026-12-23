@@ -425,3 +425,18 @@ test('PII at the end of a sentence is redacted', () => {
   assert.equal(redactSecrets('from 192.168.0.1. Mail a@example.com.', { pii }), 'from ' + R + '. Mail ' + R + '.');
   assert.equal(redactSecrets('1.2.3.4.5', { pii }), '1.2.3.4.5');
 });
+
+test('extraSecrets are replaced whole even where a detector matches part of them', () => {
+  for (const [text, secret] of [
+    ['password=first&second', 'first&second'],
+    ['login password=correct horse battery ok', 'correct horse battery'],
+    ['dsn postgres://user:pw@db.internal/main', 'postgres://user:pw@db.internal/main']
+  ]) {
+    const output = redactSecrets(text, { extraSecrets: [secret] });
+    assert.equal(output, text.replace(secret, R));
+  }
+});
+
+test('a short extra secret does not break up a known token', () => {
+  assert.equal(redactSecrets('sk_live_' + 'a'.repeat(24), { extraSecrets: ['live'] }), R);
+});
