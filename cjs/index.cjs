@@ -817,12 +817,18 @@ function looksLikeTokenShape(token) {
   return hasDigit || hasSymbol;
 }
 
+function isQuote(code) {
+  return code === 34 || code === 39;
+}
+
 function hasAuthorizationHeaderContext(text, index) {
   let cursor = index - 1;
+  if (isQuote(text.charCodeAt(cursor))) cursor -= 1;
   while (cursor >= 0 && (text.charCodeAt(cursor) === 32 || text.charCodeAt(cursor) === 9)) cursor -= 1;
   if (cursor < 0 || text.charCodeAt(cursor) !== 58) return false;
   cursor -= 1;
   while (cursor >= 0 && (text.charCodeAt(cursor) === 32 || text.charCodeAt(cursor) === 9)) cursor -= 1;
+  if (isQuote(text.charCodeAt(cursor))) cursor -= 1;
   const word = 'authorization';
   const start = cursor - word.length + 1;
   if (start < 0 || !startsWithAsciiCaseInsensitiveAt(text, start, word)) return false;
@@ -887,6 +893,8 @@ function redactCookieHeaders(text, replacement) {
       index += 1;
       continue;
     }
+    const quotedName = isQuote(text.charCodeAt(cursor));
+    if (quotedName) cursor += 1;
     while (cursor < text.length && (text.charCodeAt(cursor) === 32 || text.charCodeAt(cursor) === 9)) cursor += 1;
     if (text.charCodeAt(cursor) !== 58) {
       output += text[index];
@@ -895,8 +903,14 @@ function redactCookieHeaders(text, replacement) {
     }
     cursor += 1;
     while (cursor < text.length && (text.charCodeAt(cursor) === 32 || text.charCodeAt(cursor) === 9)) cursor += 1;
+    const quote = quotedName && isQuote(text.charCodeAt(cursor)) ? text.charCodeAt(cursor) : 0;
+    if (quote !== 0) cursor += 1;
     let valueEnd = cursor;
-    while (valueEnd < text.length && text.charCodeAt(valueEnd) !== 10 && text.charCodeAt(valueEnd) !== 13) valueEnd += 1;
+    while (valueEnd < text.length && text.charCodeAt(valueEnd) !== 10 && text.charCodeAt(valueEnd) !== 13) {
+      if (quote !== 0 && text.charCodeAt(valueEnd) === quote) break;
+      valueEnd += quote !== 0 && text.charCodeAt(valueEnd) === 92 ? 2 : 1;
+    }
+    valueEnd = Math.min(valueEnd, text.length);
     output += text.slice(index, cursor) + replacement;
     index = valueEnd;
   }
@@ -1013,14 +1027,14 @@ const JWT_RE = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]+\.(?:[A-Za
 
 const VENDOR_TOKEN_PATTERNS = Object.freeze([
   /(?<![A-Z0-9])(?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA)[A-Z0-9]{16}(?![A-Z0-9])/g,
-  /(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{20,80}|github_pat_[A-Za-z0-9_]{20,120})(?![A-Za-z0-9_])/g,
-  /(?<![A-Za-z0-9_])(?:[sr]k_(?:live|test)_[A-Za-z0-9]{12,120}|whsec_[A-Za-z0-9]{12,120})(?![A-Za-z0-9_])/g,
-  /(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{10,120}(?![A-Za-z0-9])/g,
-  /(?<![A-Za-z0-9])xapp-[A-Za-z0-9-]{10,120}(?![A-Za-z0-9])/g,
-  /(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{20,160}(?![A-Za-z0-9_-])/g,
-  /(?<![A-Za-z0-9])sk-(?:proj-)?[A-Za-z0-9_-]{20,160}(?![A-Za-z0-9_-])/g,
-  /(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{30,80}(?![A-Za-z0-9_])/g,
-  /(?<![A-Za-z0-9_-])pypi-[A-Za-z0-9_-]{20,160}(?![A-Za-z0-9_-])/g,
+  /(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})(?![A-Za-z0-9_])/g,
+  /(?<![A-Za-z0-9_])(?:[sr]k_(?:live|test)_[A-Za-z0-9]{12,}|whsec_[A-Za-z0-9]{12,})(?![A-Za-z0-9_])/g,
+  /(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9])/g,
+  /(?<![A-Za-z0-9])xapp-[A-Za-z0-9-]{10,}(?![A-Za-z0-9])/g,
+  /(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g,
+  /(?<![A-Za-z0-9])sk-(?:proj-)?[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g,
+  /(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{30,}(?![A-Za-z0-9_])/g,
+  /(?<![A-Za-z0-9_-])pypi-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g,
   /(?<![A-Za-z0-9_-])AIza[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/g
 ]);
 
@@ -1031,9 +1045,9 @@ function redactVendorTokens(text, replacement) {
   return output;
 }
 
-const EMAIL_RE = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}(?![A-Za-z0-9._%+-])/g;
+const EMAIL_RE = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}(?![A-Za-z0-9_%+-]|\.[A-Za-z0-9])/g;
 const SSN_RE = /(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)/g;
-const IPV4_RE = /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/g;
+const IPV4_RE = /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\d|\.\d)/g;
 
 function validSsn(value) {
   const area = Number(value.slice(0, 3));
