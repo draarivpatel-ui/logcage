@@ -644,18 +644,30 @@ function canonicalizePercentHexCase(text) {
   return chunks.join('');
 }
 
-function replaceExactAll(text, search, replacement, percentEncoded) {
+function isTokenCharacter(code) {
+  return isAsciiAlphaNumeric(code) || code === 95 || code === 45;
+}
+
+function replaceExactAll(text, search, replacement, percentEncoded, standalone) {
   if (search.length === 0 || text.length === 0) return text;
   const haystack = percentEncoded ? canonicalizePercentHexCase(text) : text;
   let index = 0;
   let output = '';
   let found = false;
-  while (index <= text.length) {
-    const at = haystack.indexOf(search, index);
+  let from = 0;
+  while (from <= text.length) {
+    const at = haystack.indexOf(search, from);
     if (at === -1) break;
+    const end = at + search.length;
+    // A standalone pass leaves a match that is part of a longer token to the detectors.
+    if (standalone && (isTokenCharacter(text.charCodeAt(at - 1)) || isTokenCharacter(text.charCodeAt(end)))) {
+      from = at + 1;
+      continue;
+    }
     found = true;
     output += text.slice(index, at) + replacement;
-    index = at + search.length;
+    index = end;
+    from = end;
   }
   if (!found) return text;
   return output + text.slice(index);
@@ -687,7 +699,7 @@ function redactExtraSecrets(text, cfg, minLength) {
   for (const secret of cfg.extraSecrets) if (secret.length >= minLength) patterns.push(...secretVariants(secret));
   patterns.sort((a, b) => b.value.length - a.value.length || a.priority - b.priority);
   let output = text;
-  for (const pattern of patterns) output = replaceExactAll(output, pattern.value, cfg.replacement, pattern.percentEncoded);
+  for (const pattern of patterns) output = replaceExactAll(output, pattern.value, cfg.replacement, pattern.percentEncoded, minLength > 1);
   return output;
 }
 
@@ -1232,7 +1244,7 @@ const ERROR_STANDARD_PROPERTY_KEYS = new Set(['name', 'message', 'code', 'stack'
 
 function sanitizeErrorValue(value, depth, path, state, cfg) {
   const output = Object.create(null);
-  const hidden = (key) => cfg.sensitiveKeys.has(key) || pathIsRedacted(path.concat(key), cfg);
+  const hidden = (key) => pathIsRedacted(path.concat(key), cfg);
   const name = typeof value.name === 'string' ? value.name : 'Error';
   const message = typeof value.message === 'string' ? value.message : '';
   setOutputKey(output, 'name', hidden('name') ? cfg.replacement : sanitizeAndRedactString(name, cfg));

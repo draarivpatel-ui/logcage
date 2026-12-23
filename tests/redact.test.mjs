@@ -440,3 +440,10 @@ test('extraSecrets are replaced whole even where a detector matches part of them
 test('a short extra secret does not break up a known token', () => {
   assert.equal(redactSecrets('sk_live_' + 'a'.repeat(24), { extraSecrets: ['live'] }), R);
 });
+
+test('a caller secret inside a known token does not uncover the rest of it', () => {
+  const jwt = Buffer.from('{"alg":"HS256"}').toString('base64url') + '.' + Buffer.from('{"k":"supersecretvalue1","exp":1}').toString('base64url') + '.c2lnbmF0dXJl';
+  assert.equal(redactSecrets('Authorization: Bearer abcdefghijklmnopqrstuvwxyz123456', { extraSecrets: ['abcdefghijklmnop'] }), 'Authorization: Bearer ' + R);
+  assert.equal(redactSecrets('got ' + jwt, { extraSecrets: ['supersecretvalue1'] }), 'got ' + R);
+  assert.equal(redactSecrets('login password=correct horse battery ok', { extraSecrets: ['correct horse battery'] }), 'login password=' + R + ' ok');
+});

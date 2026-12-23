@@ -506,14 +506,15 @@ test('record string output contains no terminal controls', () => {
   assertNoTerminalControls(output.x);
 });
 
-test('redactPaths and sensitiveKeys cover the standard Error fields', () => {
+test('redactPaths cover the standard Error fields', () => {
   const error = Object.assign(new Error('private', { cause: 'why' }), { code: 'E1' });
   const byPath = sanitizeLogRecord({ err: error }, { redactPaths: ['err.message', 'err.stack', 'err.cause'] });
   assert.equal(byPath.err.message, '[REDACTED]');
   assert.equal(byPath.err.stack, '[REDACTED]');
   assert.equal(byPath.err.cause, '[REDACTED]');
   assert.equal(byPath.err.code, 'E1');
-  assert.equal(sanitizeLogRecord(error, { sensitiveKeys: ['code'] }).code, '[REDACTED]');
+  assert.equal(sanitizeLogRecord(error, { sensitiveKeys: ['code', 'name'] }).name, 'Error');
+  assert.equal(sanitizeLogRecord(error, { sensitiveKeys: ['code', 'name'] }).code, 'E1');
 });
 
 test('redactPaths cover array and Set positions', () => {

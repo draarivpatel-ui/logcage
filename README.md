@@ -14,7 +14,7 @@ Zero-dependency CWE-117 log injection, terminal escape sanitization and automati
 - **Secret masking.** Authorization tokens, cookies, URL userinfo, JWTs, PEM private key blocks, common vendor token shapes and caller-supplied secrets are replaced with `[REDACTED]`.
 - **Structured defense.** Sensitive keys are redacted, dangerous object keys are omitted, circular references are bounded, and depth, key, array and node limits are enforced.
 
-**Tests:** 738 passing with `npm test` (Node 18+).
+**Tests:** 739 passing with `npm test` (Node 18+).
 
 ## Install
 
@@ -118,7 +118,7 @@ PII detectors are conservative:
 
 Deeply copies an untrusted structured log value into JSON-compatible data without mutating the input. Plain object outputs have a null prototype. Keys are sanitized and redacted with the same string pipeline as values. `__proto__`, `constructor` and `prototype` keys are omitted case-insensitively before output object creation.
 
-Sensitive values are redacted by key name before their value is read. Built-in normalized key names include password, passwd, secret, token, API key, authorization, cookie, Set-Cookie, private key, access token, refresh token, client secret, session id, SSN and credit card forms. Matching is case-insensitive and ignores underscores, hyphens, dots, spaces and tabs. Add names with `sensitiveKeys` and exact structural locations with `redactPaths`. Array and Set items use their position as a segment, and Map entries use `key` and `value`. An error's `stack` repeats its `message`, so name both to hide the text.
+Sensitive values are redacted by key name before their value is read. Built-in normalized key names include password, passwd, secret, token, API key, authorization, cookie, Set-Cookie, private key, access token, refresh token, client secret, session id, SSN and credit card forms. Matching is case-insensitive and ignores underscores, hyphens, dots, spaces and tabs. Add names with `sensitiveKeys` and exact structural locations with `redactPaths`. Array and Set items use their position as a segment, and Map entries use `key` and `value`. An error's `stack` repeats its `message`, so name both to hide the text. These error fields follow `redactPaths`, not `sensitiveKeys`.
 
 Type handling:
 
