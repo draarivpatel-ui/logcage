@@ -648,18 +648,30 @@ function canonicalizePercentHexCase(text) {
   return chunks.join('');
 }
 
-function replaceExactAll(text, search, replacement, percentEncoded) {
+function isTokenCharacter(code) {
+  return isAsciiAlphaNumeric(code) || code === 95 || code === 45;
+}
+
+function replaceExactAll(text, search, replacement, percentEncoded, standalone) {
   if (search.length === 0 || text.length === 0) return text;
   const haystack = percentEncoded ? canonicalizePercentHexCase(text) : text;
   let index = 0;
   let output = '';
   let found = false;
-  while (index <= text.length) {
-    const at = haystack.indexOf(search, index);
+  let from = 0;
+  while (from <= text.length) {
+    const at = haystack.indexOf(search, from);
     if (at === -1) break;
+    const end = at + search.length;
+    // A standalone pass leaves a match that is part of a longer token to the detectors.
+    if (standalone && (isTokenCharacter(text.charCodeAt(at - 1)) || isTokenCharacter(text.charCodeAt(end)))) {
+      from = at + 1;
+      continue;
+    }
     found = true;
     output += text.slice(index, at) + replacement;
-    index = at + search.length;
+    index = end;
+    from = end;
   }
   if (!found) return text;
   return output + text.slice(index);
@@ -686,12 +698,12 @@ function secretVariants(secret) {
   return variants;
 }
 
-function redactExtraSecrets(text, cfg) {
+function redactExtraSecrets(text, cfg, minLength) {
   const patterns = [];
-  for (const secret of cfg.extraSecrets) patterns.push(...secretVariants(secret));
+  for (const secret of cfg.extraSecrets) if (secret.length >= minLength) patterns.push(...secretVariants(secret));
   patterns.sort((a, b) => b.value.length - a.value.length || a.priority - b.priority);
   let output = text;
-  for (const pattern of patterns) output = replaceExactAll(output, pattern.value, cfg.replacement, pattern.percentEncoded);
+  for (const pattern of patterns) output = replaceExactAll(output, pattern.value, cfg.replacement, pattern.percentEncoded, minLength > 1);
   return output;
 }
 
@@ -817,12 +829,18 @@ function looksLikeTokenShape(token) {
   return hasDigit || hasSymbol;
 }
 
+function isQuote(code) {
+  return code === 34 || code === 39;
+}
+
 function hasAuthorizationHeaderContext(text, index) {
   let cursor = index - 1;
+  if (isQuote(text.charCodeAt(cursor))) cursor -= 1;
   while (cursor >= 0 && (text.charCodeAt(cursor) === 32 || text.charCodeAt(cursor) === 9)) cursor -= 1;
   if (cursor < 0 || text.charCodeAt(cursor) !== 58) return false;
   cursor -= 1;
   while (cursor >= 0 && (text.charCodeAt(cursor) === 32 || text.charCodeAt(cursor) === 9)) cursor -= 1;
+  if (isQuote(text.charCodeAt(cursor))) cursor -= 1;
   const word = 'authorization';
   const start = cursor - word.length + 1;
   if (start < 0 || !startsWithAsciiCaseInsensitiveAt(text, start, word)) return false;
@@ -887,6 +905,8 @@ function redactCookieHeaders(text, replacement) {
       index += 1;
       continue;
     }
+    const quotedName = isQuote(text.charCodeAt(cursor));
+    if (quotedName) cursor += 1;
     while (cursor < text.length && (text.charCodeAt(cursor) === 32 || text.charCodeAt(cursor) === 9)) cursor += 1;
     if (text.charCodeAt(cursor) !== 58) {
       output += text[index];
@@ -895,12 +915,22 @@ function redactCookieHeaders(text, replacement) {
     }
     cursor += 1;
     while (cursor < text.length && (text.charCodeAt(cursor) === 32 || text.charCodeAt(cursor) === 9)) cursor += 1;
+    const quote = quotedName && isQuote(text.charCodeAt(cursor)) ? text.charCodeAt(cursor) : 0;
+    if (quote !== 0) cursor += 1;
     let valueEnd = cursor;
-    while (valueEnd < text.length && text.charCodeAt(valueEnd) !== 10 && text.charCodeAt(valueEnd) !== 13) valueEnd += 1;
+    while (valueEnd < text.length && text.charCodeAt(valueEnd) !== 10 && text.charCodeAt(valueEnd) !== 13) {
+      if (quote !== 0 && text.charCodeAt(valueEnd) === quote) break;
+      valueEnd += quote !== 0 && text.charCodeAt(valueEnd) === 92 ? 2 : 1;
+    }
+    valueEnd = Math.min(valueEnd, text.length);
     output += text.slice(index, cursor) + replacement;
     index = valueEnd;
   }
   return output;
+}
+
+function isKeySeparator(code) {
+  return code === 95 || code === 45;
 }
 
 function matchGenericSecretKey(text, index) {
@@ -908,7 +938,7 @@ function matchGenericSecretKey(text, index) {
     let ti = index;
     let ki = 0;
     while (ki < canonical.length) {
-      while (ti < text.length && (text.charCodeAt(ti) === 95 || text.charCodeAt(ti) === 45)) ti += 1;
+      while (ti < text.length && isKeySeparator(text.charCodeAt(ti))) ti += 1;
       if (ti >= text.length) break;
       if (asciiLower(text[ti]) !== canonical[ki]) break;
       ti += 1;
@@ -926,8 +956,21 @@ function matchGenericSecretKey(text, index) {
 function redactGenericKeyValues(text, replacement) {
   let output = '';
   let index = 0;
+  let separatorEnd = 0;
+  let separatorMatch = null;
   while (index < text.length) {
-    const keyMatch = matchGenericSecretKey(text, index);
+    let keyMatch;
+    if (isKeySeparator(text.charCodeAt(index))) {
+      // Every start inside one run of separators finds the same key, so look once per run.
+      if (index >= separatorEnd) {
+        separatorEnd = index + 1;
+        while (separatorEnd < text.length && isKeySeparator(text.charCodeAt(separatorEnd))) separatorEnd += 1;
+        separatorMatch = matchGenericSecretKey(text, separatorEnd);
+      }
+      keyMatch = separatorMatch;
+    } else {
+      keyMatch = matchGenericSecretKey(text, index);
+    }
     if (!keyMatch || !isAsciiWordBoundaryBefore(text, index)) {
       output += text[index];
       index += 1;
@@ -996,14 +1039,14 @@ const JWT_RE = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]+\.(?:[A-Za
 
 const VENDOR_TOKEN_PATTERNS = Object.freeze([
   /(?<![A-Z0-9])(?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA)[A-Z0-9]{16}(?![A-Z0-9])/g,
-  /(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{20,80}|github_pat_[A-Za-z0-9_]{20,120})(?![A-Za-z0-9_])/g,
-  /(?<![A-Za-z0-9_])(?:[sr]k_(?:live|test)_[A-Za-z0-9]{12,120}|whsec_[A-Za-z0-9]{12,120})(?![A-Za-z0-9_])/g,
-  /(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{10,120}(?![A-Za-z0-9])/g,
-  /(?<![A-Za-z0-9])xapp-[A-Za-z0-9-]{10,120}(?![A-Za-z0-9])/g,
-  /(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{20,160}(?![A-Za-z0-9_-])/g,
-  /(?<![A-Za-z0-9])sk-(?:proj-)?[A-Za-z0-9_-]{20,160}(?![A-Za-z0-9_-])/g,
-  /(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{30,80}(?![A-Za-z0-9_])/g,
-  /(?<![A-Za-z0-9_-])pypi-[A-Za-z0-9_-]{20,160}(?![A-Za-z0-9_-])/g,
+  /(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})(?![A-Za-z0-9_])/g,
+  /(?<![A-Za-z0-9_])(?:[sr]k_(?:live|test)_[A-Za-z0-9]{12,}|whsec_[A-Za-z0-9]{12,})(?![A-Za-z0-9_])/g,
+  /(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9])/g,
+  /(?<![A-Za-z0-9])xapp-[A-Za-z0-9-]{10,}(?![A-Za-z0-9])/g,
+  /(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g,
+  /(?<![A-Za-z0-9])sk-(?:proj-)?[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g,
+  /(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{30,}(?![A-Za-z0-9_])/g,
+  /(?<![A-Za-z0-9_-])pypi-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g,
   /(?<![A-Za-z0-9_-])AIza[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/g
 ]);
 
@@ -1014,9 +1057,9 @@ function redactVendorTokens(text, replacement) {
   return output;
 }
 
-const EMAIL_RE = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}(?![A-Za-z0-9._%+-])/g;
+const EMAIL_RE = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}(?![A-Za-z0-9_%+-]|\.[A-Za-z0-9])/g;
 const SSN_RE = /(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)/g;
-const IPV4_RE = /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/g;
+const IPV4_RE = /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\d|\.\d)/g;
 
 function validSsn(value) {
   const area = Number(value.slice(0, 3));
@@ -1101,14 +1144,16 @@ function applyOptionalPii(text, cfg) {
 }
 
 function redactSecretsCore(text, cfg) {
-  let output = text;
+  // Whole caller secrets go first, because a detector could replace only part of one.
+  // Short ones wait, because they could break up a token that a detector knows.
+  let output = redactExtraSecrets(text, cfg, 8);
   output = redactPemBlocks(output, cfg.replacement);
   output = redactUrlCredentials(output, cfg.replacement);
   output = redactAuthSchemeTokens(output, cfg.replacement);
   output = redactCookieHeaders(output, cfg.replacement);
   output = redactGenericKeyValues(output, cfg.replacement);
   output = redactVendorTokens(output, cfg.replacement);
-  output = redactExtraSecrets(output, cfg);
+  output = redactExtraSecrets(output, cfg, 1);
   output = applyOptionalPii(output, cfg);
   return output;
 }
@@ -1203,20 +1248,21 @@ const ERROR_STANDARD_PROPERTY_KEYS = new Set(['name', 'message', 'code', 'stack'
 
 function sanitizeErrorValue(value, depth, path, state, cfg) {
   const output = Object.create(null);
+  const hidden = (key) => pathIsRedacted(path.concat(key), cfg);
   const name = typeof value.name === 'string' ? value.name : 'Error';
   const message = typeof value.message === 'string' ? value.message : '';
-  setOutputKey(output, 'name', sanitizeAndRedactString(name, cfg));
-  setOutputKey(output, 'message', sanitizeAndRedactString(message, cfg));
+  setOutputKey(output, 'name', hidden('name') ? cfg.replacement : sanitizeAndRedactString(name, cfg));
+  setOutputKey(output, 'message', hidden('message') ? cfg.replacement : sanitizeAndRedactString(message, cfg));
   try {
     if ('code' in value && value.code !== undefined) {
-      setOutputKey(output, 'code', sanitizeValue(value.code, depth + 1, path.concat('code'), state, cfg));
+      setOutputKey(output, 'code', hidden('code') ? cfg.replacement : sanitizeValue(value.code, depth + 1, path.concat('code'), state, cfg));
     }
   } catch {
     setOutputKey(output, 'code', '[Unreadable]');
   }
   try {
     if (typeof value.stack === 'string' && value.stack.length > 0) {
-      setOutputKey(output, 'stack', sanitizeAndRedactString(value.stack, cfg));
+      setOutputKey(output, 'stack', hidden('stack') ? cfg.replacement : sanitizeAndRedactString(value.stack, cfg));
     }
   } catch {
     setOutputKey(output, 'stack', '[Unreadable]');
@@ -1225,7 +1271,7 @@ function sanitizeErrorValue(value, depth, path, state, cfg) {
     if ('errors' in value) {
       const errorsValue = value.errors;
       if (errorsValue !== undefined) {
-        setOutputKey(output, 'errors', sanitizeValue(errorsValue, depth + 1, path.concat('errors'), state, cfg));
+        setOutputKey(output, 'errors', hidden('errors') ? cfg.replacement : sanitizeValue(errorsValue, depth + 1, path.concat('errors'), state, cfg));
       }
     }
   } catch {
@@ -1233,7 +1279,7 @@ function sanitizeErrorValue(value, depth, path, state, cfg) {
   }
   try {
     if ('cause' in value) {
-      setOutputKey(output, 'cause', sanitizeValue(value.cause, depth + 1, path.concat('cause'), state, cfg));
+      setOutputKey(output, 'cause', hidden('cause') ? cfg.replacement : sanitizeValue(value.cause, depth + 1, path.concat('cause'), state, cfg));
     }
   } catch {
     setOutputKey(output, 'cause', '[Unreadable]');
@@ -1250,7 +1296,8 @@ function sanitizeArrayValue(value, depth, path, state, cfg) {
       output.push('[Truncated]');
       continue;
     }
-    output.push(sanitizeValue(value[i], depth + 1, path.concat(String(i)), state, cfg));
+    const childPath = path.concat(String(i));
+    output.push(pathIsRedacted(childPath, cfg) ? cfg.replacement : sanitizeValue(value[i], depth + 1, childPath, state, cfg));
   }
   if (value.length > cfg.maxArrayLength) output.push('[Truncated]');
   return output;
@@ -1264,7 +1311,8 @@ function sanitizeTypedArrayValue(value, depth, path, state, cfg) {
       output.push('[Truncated]');
       continue;
     }
-    output.push(sanitizeValue(value[i], depth + 1, path.concat(String(i)), state, cfg));
+    const childPath = path.concat(String(i));
+    output.push(pathIsRedacted(childPath, cfg) ? cfg.replacement : sanitizeValue(value[i], depth + 1, childPath, state, cfg));
   }
   if (value.length > cfg.maxArrayLength) output.push('[Truncated]');
   return output;
@@ -1306,7 +1354,8 @@ function sanitizeSetValue(value, depth, path, state, cfg) {
       output.push('[Truncated]');
       continue;
     }
-    output.push(sanitizeValue(entry, depth + 1, path.concat(String(count - 1)), state, cfg));
+    const childPath = path.concat(String(count - 1));
+    output.push(pathIsRedacted(childPath, cfg) ? cfg.replacement : sanitizeValue(entry, depth + 1, childPath, state, cfg));
   }
   if (value.size > cfg.maxArrayLength) output.push('[Truncated]');
   return output;

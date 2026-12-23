@@ -391,3 +391,59 @@ test('64 extra secrets over 100KB remain linear and bounded', () => {
   }
   assert.ok(best < 1500, '64-secret 100KB redaction best-of-three took ' + best.toFixed(3) + 'ms');
 });
+
+for (const unit of ['-', '_', '-_', 'token-']) {
+  test('redactSecrets stays fast on a long run of ' + JSON.stringify(unit), () => {
+    const text = unit.repeat(Math.ceil(20000 / unit.length));
+    const started = performance.now();
+    assert.equal(redactSecrets(text), text);
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 1000, `redaction took ${elapsed.toFixed(0)} ms`);
+  });
+}
+
+test('redactSecrets still finds a key after leading separators', () => {
+  for (const lead of ['--', '__', '-_', 'a-_', '_-_']) {
+    assert.equal(redactSecrets(lead + 'password=abc'), lead + 'password=' + R);
+  }
+});
+
+test('redactSecrets covers long vendor tokens', () => {
+  for (const prefix of ['pypi-', 'sk-proj-', 'sk-ant-', 'sk_live_', 'rk_live_', 'xoxp-', 'npm_', 'ghs_']) {
+    assert.equal(redactSecrets('key ' + prefix + 'aB3'.repeat(100) + ' end'), 'key ' + R + ' end', prefix);
+  }
+});
+
+test('redactSecrets covers JSON-style header names', () => {
+  const text = JSON.stringify({ authorization: 'Basic dXNlcjpwYXNz', cookie: 'sid="abc"; b=c', next: 1 });
+  assert.deepEqual(JSON.parse(redactSecrets(text)), { authorization: 'Basic ' + R, cookie: R, next: 1 });
+  assert.equal(redactSecrets("'Set-Cookie' : 'sid=abc'"), "'Set-Cookie' : '" + R + "'");
+});
+
+test('PII at the end of a sentence is redacted', () => {
+  const pii = { email: true, ipv4: true };
+  assert.equal(redactSecrets('from 192.168.0.1. Mail a@example.com.', { pii }), 'from ' + R + '. Mail ' + R + '.');
+  assert.equal(redactSecrets('1.2.3.4.5', { pii }), '1.2.3.4.5');
+});
+
+test('extraSecrets are replaced whole even where a detector matches part of them', () => {
+  for (const [text, secret] of [
+    ['password=first&second', 'first&second'],
+    ['login password=correct horse battery ok', 'correct horse battery'],
+    ['dsn postgres://user:pw@db.internal/main', 'postgres://user:pw@db.internal/main']
+  ]) {
+    const output = redactSecrets(text, { extraSecrets: [secret] });
+    assert.equal(output, text.replace(secret, R));
+  }
+});
+
+test('a short extra secret does not break up a known token', () => {
+  assert.equal(redactSecrets('sk_live_' + 'a'.repeat(24), { extraSecrets: ['live'] }), R);
+});
+
+test('a caller secret inside a known token does not uncover the rest of it', () => {
+  const jwt = Buffer.from('{"alg":"HS256"}').toString('base64url') + '.' + Buffer.from('{"k":"supersecretvalue1","exp":1}').toString('base64url') + '.c2lnbmF0dXJl';
+  assert.equal(redactSecrets('Authorization: Bearer abcdefghijklmnopqrstuvwxyz123456', { extraSecrets: ['abcdefghijklmnop'] }), 'Authorization: Bearer ' + R);
+  assert.equal(redactSecrets('got ' + jwt, { extraSecrets: ['supersecretvalue1'] }), 'got ' + R);
+  assert.equal(redactSecrets('login password=correct horse battery ok', { extraSecrets: ['correct horse battery'] }), 'login password=' + R + ' ok');
+});
