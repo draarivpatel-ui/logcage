@@ -103,7 +103,7 @@ redactSecrets('\x1b[32mpassword=\x1b[1mhunter2\x1b[0m ok');
 Built-in detectors cover:
 
 - `Authorization: Bearer ...` and `Authorization: Basic ...` header tokens. Standalone Bearer or Basic uses are redacted when they have a token-like shape; the Authorization header context is stricter and redacts every non-empty token.
-- `Authorization` and `Proxy-Authorization` headers with another scheme. All parameters of `Digest`, `OAuth`, `Hawk`, `AWS4-HMAC-SHA256` and similar schemes are redacted up to the end of the line. For `Token`, `ApiKey`, `Negotiate` and similar schemes the credential is redacted. With an unknown scheme, or without one, a value that looks like a token is redacted, and a short value without quotes can stay readable. In doubt the value is redacted, also when it is a date, a path or a name such as `insufficient_scope`. Ordinary words such as `required.` or `role-based` stay.
+- `Authorization` and `Proxy-Authorization` headers with another scheme. All parameters of `Digest`, `OAuth`, `Hawk`, `AWS4-HMAC-SHA256` and similar schemes are redacted up to the end of the line. For `Token`, `ApiKey`, `Negotiate` and similar schemes the credential is redacted, also in quotes or behind a name (`Token user: ...`). With an unknown scheme, or without one, a value that looks like a token is redacted, and a short value without quotes can stay readable. In doubt the value is redacted, also when it is a date, a path or a name such as `insufficient_scope`. Ordinary words such as `required.` or `role-based` stay.
 - `Cookie:` and `Set-Cookie:` values through the end of their line, or through the closing quote in the JSON style form `"cookie":"..."`.
 - URL userinfo, so `https://user:pass@example.test/path` becomes `https://[REDACTED]@example.test/path`.
 - Three-part JSON Web Tokens with a JSON-looking `eyJ` header segment.
@@ -222,8 +222,9 @@ Within the documented input and option limits:
 - Standalone `redactSecrets` does not remove ANSI sequences or line breaks. Compose it with the sanitizer or use `sanitizeLogRecord` or `formatSafeJsonLog` for log output.
 - A terminal code that is cut off in the middle can be read in more than one way. `redactSecrets` tries the likely ones. If such a rest stands inside a secret, the secret can stay readable, most often when a digit follows the rest.
 - Unicode format-control coverage is intentionally table-driven for cross-version deterministic behavior. Newly assigned Unicode format characters in future standards may require a library update.
+- Percent-encoded text is decoded once. Text that was encoded twice (`%253D`) is not searched.
 - PII detectors are optional and conservative. They are not a general data-loss-prevention system.
-- Key-value secret detection expects ASCII `:` or `=` separators. Prose such as "the password is ..." is not treated as a key-value leak.
+- Key-value secret detection expects one of the signs `:`, `=`, `==`, `===`, `:=` and `=>`. A value on the next line is redacted when it is in quotes or looks like a token. `PWD=` with a folder is not redacted. Prose such as "the password is ..." is not treated as a key-value leak.
 - Circular references are detected along the active object ancestry. A repeated non-circular object is copied again, subject to `maxNodes`.
 - Typed arrays, including Node.js Buffer values, are represented as bounded numeric arrays. They are not decoded as strings for secret detection, so do not log secret-bearing binary data outside a sensitive key.
 - Getter methods and proxies are same-process JavaScript objects and can have side effects before this library can inspect them. Use plain data for fully untrusted records.

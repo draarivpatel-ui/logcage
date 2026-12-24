@@ -1191,7 +1191,7 @@ function findAuthorizationHeaders(text, replacement) {
     }
     if (name === 'bearer' || name === 'basic') {
       // findAuthSchemeTokens knows the plain and the quoted form.
-      if (!isBearerTokenChar(text.charCodeAt(restStart)) && !openingQuote(text, restStart)) take(restStart, end, false);
+      if (/^[[({<]/.test(rest)) take(restStart, end, false);
       continue;
     }
     // Digest and similar schemes carry a list of parameters up to the end of the value.
@@ -1393,8 +1393,9 @@ function findGenericKeyValues(text, replacement) {
     if (isQuote(text.charCodeAt(valueEnd)) && text.startsWith(replacement, cursor) && skipBackslashes(text, cursor + replacement.length) === valueEnd) valueEnd = cursor + replacement.length;
     if (valueEnd > cursor) {
       spans.push(cursor, valueEnd);
-      // The value can be a key name with a value of its own: token: password: x
-      index = isAssignment(text.charCodeAt(valueEnd - 1)) ? lastWordStart(text, cursor, valueEnd - 1) : valueEnd;
+      // The value can be a key name with a value of its own: token: password: x or token=password = x
+      if (isAssignment(text.charCodeAt(valueEnd - 1))) index = lastWordStart(text, cursor, valueEnd - 1);
+      else index = isAssignment(text.charCodeAt(skipBlanks(text, valueEnd))) ? lastWordStart(text, cursor, valueEnd) : valueEnd;
     } else {
       index += 1;
     }

@@ -38,6 +38,7 @@ const KEYS_AFTER_HEADER = [
   ['secret="token": ' + V, 'secret="' + R + '": ' + R],
   ['{"Cookie\\":\\"a session_id\\"b-token":"' + V + '"}', null],
   ['token: password: ' + V, 'token: ' + R + ' ' + R],
+  ['token=password = ' + V, 'token=' + R + ' = ' + R],
   ['passwd=>api_key: ' + V, 'passwd=>' + R + ' ' + R],
   ['Proxy-Authorization: Token api_key=' + V, null],
   ['authorization: Digest password="' + V + ' ' + V + '"', null],

@@ -53,7 +53,7 @@ for (const [label, module] of MODULES) {
 
   test(label + ' leaves quoted ordinary words after an authorization name', () => {
     for (const input of [
-      'authorization: failed "some message"', "authorization: denied for 'bob'", '{"m":"Authorization: Token ","a":"b"}', '{"m":"Authorization: Custom "}',
+      'authorization: failed "some message"', 'Authorization: Bearer $GH_TOKEN', 'Authorization: Basic ${header}', "authorization: denied for 'bob'", '{"m":"Authorization: Token ","a":"b"}', '{"m":"Authorization: Custom "}',
       '{"a":"use Bearer ","b":"c"}', 'authorization: TypeError: "x" is undefined', 'authorization: reason: "not allowed"'
     ]) assert.equal(module.redactSecrets(input), input);
   });
