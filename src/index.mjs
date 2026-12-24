@@ -1745,7 +1745,9 @@ function addedQuotedEnd(text, opening) {
   const { end } = quotedValueEnd(text, opening.valueStart, opening);
   if (opening.quote !== 39) return end;
   // A single quote in a JSON string does not go on into the next string.
-  for (let at = text.indexOf('"', opening.valueStart); at !== -1 && at < end; at = text.indexOf('"', at + 1)) {
+  const value = text.slice(opening.valueStart, end);
+  for (let index = value.indexOf('"'); index !== -1; index = value.indexOf('"', index + 1)) {
+    const at = opening.valueStart + index;
     if (text.charCodeAt(at - 1) !== 92 && matchEnd(BEHIND_CLOSING_QUOTE_RE, text, at + 1) !== -1) return at;
   }
   return end;

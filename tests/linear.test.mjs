@@ -25,3 +25,16 @@ for (const [name, unit, first = ''] of [
     assert.ok(elapsedMs < 30000, elapsedMs + ' ms');
   });
 }
+
+test('many values in single quotes take about as long as in double quotes', () => {
+  const time = (unit) => {
+    const input = unit.repeat(400000);
+    return Math.min(...[0, 1].map(() => {
+      const start = process.hrtime.bigint();
+      esm.redactSecrets(input);
+      return Number(process.hrtime.bigint() - start) / 1e6;
+    }));
+  };
+  const [single, double] = [time("password=\\'"), time('password=\\"')];
+  assert.ok(single < 4 * double, single + ' ms and ' + double + ' ms');
+});
