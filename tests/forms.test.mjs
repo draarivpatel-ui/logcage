@@ -83,6 +83,20 @@ for (const [label, module] of MODULES) {
     for (const input of ['12:34:56', '1234567890: a sentence', 'id 12345678:' + 'a'.repeat(29)]) assert.equal(module.redactSecrets(input), input);
   });
 
+  test(label + ' finds a secret in percent-encoded text', () => {
+    check(module, [
+      ['GET /cb?u=https%3A%2F%2Fa.test%2F%3Ftoken%3D' + V + '%26b%3D1&c=2 HTTP/1.1', 'GET /cb?u=https%3A%2F%2Fa.test%2F%3Ftoken%3D' + R + '%26b%3D1&c=2 HTTP/1.1'],
+      ['u=https%3a%2f%2fbob%3a' + V + '%40a.test x', 'u=https%3a%2f%2f' + R + '%40a.test x'],
+      ['q=%7B%22password%22%3A%22' + V + '%20x%22%7D&n=1', 'q=%7B%22password%22%3A%22' + R + '%22%7D&n=1'],
+      ['h=Authorization%3A+Token+' + V + '&n=1', 'h=Authorization%3A+Token+' + R + '&n=1'],
+      ['h=Authorization%3A%20Bearer%20' + V + '%0D%0AHost%3A%20a', 'h=Authorization%3A%20Bearer%20' + R + '%0D%0AHost%3A%20a'],
+      ['h=Cookie%3A%20sid%3D' + V + '%3B%20a%3Db&n=1 HTTP/1.1', 'h=Cookie%3A%20' + R + '&n=1 HTTP/1.1']
+    ]);
+    for (const input of ['GET /a%3Fb%3D1?u=https%3A%2F%2Fa.test%2Fx&t=12%3A30 HTTP/1.1', 'u=a%3Db token refreshed', '100%3D%', 'u=%3A&password: ']) {
+      assert.equal(module.redactSecrets(input), input);
+    }
+  });
+
   test(label + ' finds a value behind a line break', () => {
     for (const br of ['\n', '\r\n', '\\n', '\\r\\n', '\\t']) {
       check(module, [

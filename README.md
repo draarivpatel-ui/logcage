@@ -109,7 +109,7 @@ Built-in detectors cover:
 - Three-part JSON Web Tokens with a JSON-looking `eyJ` header segment.
 - `-----BEGIN ... PRIVATE KEY-----` blocks. A complete block is replaced through its matching END marker; an unterminated block is replaced through end of input.
 - Common AWS access key id, GitHub, GitLab, Stripe, Slack, OpenAI, Anthropic, npm, PyPI, Google API, DigitalOcean and Telegram bot token shapes.
-- Common key-value forms such as `password=...`, `api_key: ...`, `accessToken=...` and JSON-style `"client_secret":"..."`, also when the JSON is itself inside a JSON string (`\"client_secret\":\"...\"`). The name must stand on its own, so `DB_PASSWORD=...` is not covered. Pass such values in `extraSecrets`.
+- Common key-value forms such as `password=...`, `api_key: ...`, `accessToken=...` and JSON-style `"client_secret":"..."`, also when the JSON is itself inside a JSON string (`\"client_secret\":\"...\"`). The forms are also found in percent-encoded text, such as `token%3D...` in an address. The name must stand on its own, so `DB_PASSWORD=...` is not covered. Pass such values in `extraSecrets`.
 
 Options:
 

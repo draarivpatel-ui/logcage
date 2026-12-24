@@ -1709,6 +1709,38 @@ function buildView(text, reading) {
   };
 }
 
+const ENCODED_SIGN_RE = /%3[AaDd]/;
+
+/**
+ * A view of percent-encoded text, for example an address inside another one. A character that ends an
+ * encoded value is shown as a line break, so a match cannot go on into the text around it.
+ */
+function buildDecodedView(text) {
+  const units = new Uint16Array(text.length);
+  const starts = new Int32Array(text.length);
+  const ends = new Int32Array(text.length);
+  let size = 0;
+  let index = 0;
+  while (index < text.length) {
+    let code = text.charCodeAt(index);
+    let end = index + 1;
+    if (code === 37 && isAsciiHexDigit(text.charCodeAt(index + 1)) && isAsciiHexDigit(text.charCodeAt(index + 2))) {
+      const byte = parseInt(text.slice(index + 1, index + 3), 16);
+      if (byte < 0x7f && (byte >= 0x20 || isLineBreakOrTab(byte))) {
+        code = byte;
+        end = index + 3;
+      }
+    } else if (code === 43) code = 32;
+    else if (code <= 32 || code === 38 || code === 60 || code === 62 || isQuote(code)) code = 10;
+    units[size] = code;
+    starts[size] = index;
+    ends[size] = end;
+    size += 1;
+    index = end;
+  }
+  return { text: fromCodeUnits(units.subarray(0, size)), starts: starts.subarray(0, size), ends: ends.subarray(0, size) };
+}
+
 /**
  * A removed code, or a written line break, can also end a word: \npassword=...
  * There the view gets a space, where a secret starts right after it. A match
@@ -1771,6 +1803,7 @@ function detectionViews(text, cfg) {
     if (!view.removed) break;
     hasCodes = true;
   }
+  if (ENCODED_SIGN_RE.test(text)) add(buildDecodedView(text));
   return { views, hasCodes };
 }
 
