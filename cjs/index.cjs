@@ -54,8 +54,7 @@ const BUILTIN_SENSITIVE_KEYS = new Set([
 const GENERIC_SECRET_KEYS = Object.freeze([
   'awssecretaccesskey', 'secretaccesskey', 'accesstoken', 'refreshtoken',
   'clientsecret', 'privatekey', 'sessionid', 'creditcard', 'password',
-  'passwd', 'apikey', 'secret', 'token', 'ssn', 'pwd', 'accesskey', 'sessionkey',
-  'encryptionkey', 'csrftoken', 'xsrftoken'
+  'passwd', 'apikey', 'secret', 'token', 'ssn'
 ].sort((a, b) => b.length - a.length));
 
 const GENERIC_SECRET_KEYS_BY_FIRST = Object.create(null);
@@ -780,6 +779,11 @@ function isAsciiWordBoundaryBefore(text, index) {
   return !isAsciiAlphaNumeric(code) && code !== 95;
 }
 
+function isBearerTokenChar(code) {
+  return isAsciiAlphaNumeric(code) || code === 45 || code === 46 || code === 95 || code === 126 ||
+    code === 43 || code === 47 || code === 61;
+}
+
 function looksLikeTokenShape(token) {
   if (token.length < 8) return false;
   if (token.length >= 24) return true;
@@ -801,29 +805,6 @@ function skipBlanks(text, index) {
   let cursor = index;
   while (cursor < text.length && (text.charCodeAt(cursor) === 32 || text.charCodeAt(cursor) === 9)) cursor += 1;
   return cursor;
-}
-
-// A line break or tab between a name, its sign and its value, also when it is written out as text.
-const LINE_GAP_RE = /[ \t]*(?:\r\n?|\n|(?:\\+[rnt])+)[ \t]*/y;
-// A field of its own, for example the next header or the next line of YAML.
-const FIELD_RE = /(?:\\*["'])?[A-Za-z][\w.-]{0,64}(?:\\*["'])?[ \t]*(?::|=(?![=\s]|$))/y;
-
-/** Where a value on the next line starts, or -1. In doubt a word there is no value, because most lines stand for themselves. */
-function nextLineValue(text, index) {
-  const start = matchEnd(LINE_GAP_RE, text, index);
-  if (start === -1 || matchEnd(FIELD_RE, text, start) !== -1) return -1;
-  if (openingQuote(text, start)) return start;
-  const stop = credentialEnd(text, start, text.length);
-  return stop !== -1 && looksLikeCredential(text, start, stop) ? start : -1;
-}
-
-/** Blanks between a name and its sign, and at most one line break. */
-function skipToSign(text, index) {
-  const cursor = skipBlanks(text, index);
-  const code = text.charCodeAt(cursor);
-  if (code !== 10 && code !== 13 && code !== 92) return cursor;
-  const next = matchEnd(LINE_GAP_RE, text, cursor);
-  return next !== -1 && isAssignment(text.charCodeAt(next)) ? next : cursor;
 }
 
 function skipBackslashes(text, index) {
@@ -892,9 +873,6 @@ function hasAuthorizationHeaderContext(text, index) {
   return !isAsciiAlphaNumeric(before) && before !== 95;
 }
 
-// Some servers use other signs too, for example 12|abc. They count between two parts of the token.
-const BEARER_TOKEN_RE = /[A-Za-z0-9._~+/=-]+(?:[!#$%()*:<>?@[\]^`{|}]+[._~+/=-]*[A-Za-z0-9][A-Za-z0-9._~+/=-]*)*/y;
-
 function findAuthSchemeTokens(text) {
   const spans = [];
   let index = 0;
@@ -910,39 +888,27 @@ function findAuthSchemeTokens(text) {
       index += 1;
       continue;
     }
-    const blankEnd = skipBlanks(text, index + schemeLength);
-    if (blankEnd === index + schemeLength) {
+    const tokenStart = skipBlanks(text, index + schemeLength);
+    if (tokenStart === index + schemeLength) {
       index += 1;
       continue;
     }
-    const opening = openingQuote(text, blankEnd);
-    const tokenStart = opening ? opening.valueStart : blankEnd;
-    let cursor = matchEnd(BEARER_TOKEN_RE, text, tokenStart);
-    if (cursor === -1) {
-      index += 1;
-      continue;
-    }
+    let cursor = tokenStart;
+    while (cursor < text.length && isBearerTokenChar(text.charCodeAt(cursor))) cursor += 1;
     const token = text.slice(tokenStart, cursor);
-    // Without a header the first part must look like a token: [basic setup](https://a.test/1) is none.
-    if (!hasAuthorizationHeaderContext(text, index) && !looksLikeTokenShape(/^\d+\|/.test(token) ? token : /^[A-Za-z0-9._~+/=-]+/.exec(token)[0])) {
+    if (token.length === 0 || (!hasAuthorizationHeaderContext(text, index) && !looksLikeTokenShape(token))) {
       index += 1;
       continue;
     }
-    if (opening) cursor = quotedValueEnd(text, tokenStart, opening).end;
     spans.push(tokenStart, cursor);
     index = cursor;
   }
   return spans;
 }
 
-const AUTH_HINT_RE = /authorization/i;
-const AUTH_HEADER_RE = /(?<![A-Za-z0-9])authorization(?:\\*["'])?\]?[ \t]*(?:(?:\r\n?|\n|(?:\\+[rnt])+)[ \t]*)?(?:=>|:=|[:=])[ \t]*((?:\r\n?|\n|(?:\\+[rnt])+)[ \t]*)?([[(]?(?:[bu]{1,2}(?=\\*["']))?)/gi;
+const AUTH_HEADER_RE = /(?<![A-Za-z0-9])authorization(?:\\*["'])?\]?[ \t]*(?:=>|:=|[:=])[ \t]*([[(]?(?:[bu]{1,2}(?=\\*["']))?)/gi;
 const AUTH_SCHEME_RE = /^([A-Za-z][A-Za-z0-9-]*)[ \t]+/;
-const AUTH_LONE_SCHEME_RE = /^(?:bearer|basic|token|api-?key|key|jwt|dpop|negotiate|ntlm|bot|digest|oauth|hawk|signature|mac|aws4-hmac-sha256)[ \t]*$/i;
-const AUTH_FOLDED_PARAMETER_RE = /(?:\r\n?|\n|(?:\\+[rn])+)[ \t]+[A-Za-z][\w-]{0,64}[ \t]*=/y;
 const AUTH_CREDENTIAL_RE = /[^\s"',;\\]+/y;
-// A name with a value behind it: id: x or id = x.
-const AUTH_NAME_RE = /[A-Za-z]{1,24}(?:[_-][A-Za-z]{1,24}){0,4}(?:[ \t]*[:=])+(?=[ \t]*[^\s,;:=])/y;
 const AUTH_QUOTED_PARAMETER_RE = /^[A-Za-z0-9_-]+[ \t]*=[ \t]*\\*["']/;
 const AUTH_TOKEN_SCHEMES = new Set([
   'token', 'apikey', 'api-key', 'key', 'jwt', 'dpop', 'negotiate', 'ntlm', 'hmac', 'bot',
@@ -973,22 +939,9 @@ function headerValueEnd(text, start) {
   return index;
 }
 
-const CLOSING_BRACKET = Object.freeze({ '[': 93, '(': 41 });
-
-/** Parameters can go on in the next line, which then starts with a blank. */
-function parameterListEnd(text, lineEnd) {
-  let end = lineEnd;
-  for (;;) {
-    let last = end - 1;
-    while (text.charCodeAt(last) === 32 || text.charCodeAt(last) === 9) last -= 1;
-    const next = text.charCodeAt(last) === 44 ? matchEnd(AUTH_FOLDED_PARAMETER_RE, text, end) : -1;
-    if (next === -1) return end;
-    end = headerValueEnd(text, next);
-  }
-}
-
 // Words that are no credential although they hold a symbol: role-based, or a name in program code.
 const TWO_WORDS_RE = /^[A-Z]?[a-z]+-[A-Z]?[a-z]+$/;
+const LABEL_RE = /^[A-Za-z]+(?:[_-][A-Za-z]+)*:$/;
 const CODE_NAME_RE = /^[A-Za-z_]+(?:\??\.[A-Za-z_]+)+$/;
 const CODE_WORD_RE = /(?:^|\.)(?:req|request|res|response|headers?|config|options|env|ctx|context|event|process|this|self)(?:\??\.|$)/;
 
@@ -1055,7 +1008,6 @@ function isMasked(text, index, end, replacement) {
  */
 function findAuthorizationHeaders(text, replacement) {
   const spans = [];
-  if (!AUTH_HINT_RE.test(text)) return spans;
   let covered = 0;
   // More than one header can stand in a line, so these are looked up once and kept until they are passed.
   let lineEnd = -1;
@@ -1068,35 +1020,10 @@ function findAuthorizationHeaders(text, replacement) {
   // The last masked word. It can hold more header names.
   let maskedFrom = 0;
   let maskedTo = -1;
-  // An opening bracket in front of the header value, and its place.
-  let bracket = '';
-  let bracketAt = -1;
-  const mask = (from, to) => {
-    maskedFrom = from;
-    maskedTo = to;
-    const isClosed = to - 1 > from && text.charCodeAt(to - 1) === CLOSING_BRACKET[bracket];
-    // [x] goes as a whole, because the mask itself can have brackets.
-    if (isClosed && bracket === '[' && from === bracketAt + 1) spans.push([bracketAt, to]);
-    else spans.push([from, isClosed ? to - 1 : to]);
-  };
   const take = (index, end, isKnownScheme) => {
     if (!isKnownScheme && index >= walkedFrom && index <= walkedTo) return walkedResult;
     let start = index;
-    let isKnown = isKnownScheme;
-    let isFound = false;
-    // A name in the row that is masked if no credential follows: one that looks like a credential, or the first.
-    let nameStart = -1;
-    let nameEnd = -1;
-    let isNameCredential = false;
-    let lookedAt = -1;
-    const finish = (isCredential) => {
-      if (!isCredential && nameStart !== -1) {
-        if (isKnown || isNameCredential) {
-          mask(nameStart, nameEnd);
-          isFound = true;
-        }
-      }
-      const result = isCredential || isFound;
+    const finish = (result) => {
       if (!isKnownScheme) {
         walkedFrom = index;
         walkedTo = start;
@@ -1107,20 +1034,6 @@ function findAuthorizationHeaders(text, replacement) {
     let stop = -1;
     while (!isMasked(text, start, end, replacement)) {
       if (start >= maskedFrom && start < maskedTo) return finish(true);
-      const opening = openingQuote(text, start);
-      if (opening && opening.valueStart < end) {
-        const from = opening.valueStart;
-        const to = Math.min(quotedValueEnd(text, from, opening).end, end);
-        const wordEnd = credentialEnd(text, from, to);
-        // A quote that ends the text around the header is followed by a sign: {"m":"Authorization: Token "}
-        const isCredential = isKnown ? wordEnd !== -1 && /[A-Za-z0-9]/.test(text.slice(from, wordEnd)) : hasCredential(text, from, to);
-        if (isCredential) {
-          spans.push([from, to]);
-          maskedFrom = from;
-          maskedTo = to;
-        }
-        return finish(isCredential);
-      }
       // The end of a word is looked up once, however many signs and names it holds.
       if (start >= stop) stop = credentialEnd(text, start, end);
       if (stop === -1) return finish(false);
@@ -1129,28 +1042,14 @@ function findAuthorizationHeaders(text, replacement) {
         start += text.charCodeAt(start + 1) === 62 ? 2 : 1;
       } else if (key !== null && key.end < stop && isAssignment(text.charCodeAt(key.end))) {
         start = key.end;
-      } else if (matchEnd(AUTH_NAME_RE, text, start) !== -1 && AUTH_NAME_RE.lastIndex < end) {
-        const next = AUTH_NAME_RE.lastIndex;
-        if (lookedAt !== stop && !isNameCredential) {
-          lookedAt = stop;
-          isNameCredential = looksLikeCredential(text, start, stop);
-          if (nameStart === -1 || isNameCredential) {
-            nameStart = start;
-            nameEnd = stop;
-          }
-        }
-        start = next;
+      } else if (!isKnownScheme && stop - start <= 24 && LABEL_RE.test(text.slice(start, stop))) {
+        start = stop;
       } else {
-        const isCredential = looksLikeCredential(text, start, stop);
-        if (!isKnown && !isCredential) return finish(false);
-        mask(start, stop);
-        isFound = true;
-        if (isCredential) nameStart = -1;
-        // In x: y the first word can be a name that is unclear, so look at the second one too.
-        const next = skipBlanks(text, stop);
-        if (next >= end || !(isAssignment(text.charCodeAt(stop - 1)) || isAssignment(text.charCodeAt(next)))) return finish(isCredential);
-        isKnown = false;
-        start = next;
+        if (!isKnownScheme && !looksLikeCredential(text, start, stop)) return finish(false);
+        spans.push([start, stop]);
+        maskedFrom = start;
+        maskedTo = stop;
+        return finish(true);
       }
       if (start >= stop) start = skipBlanks(text, start);
     }
@@ -1159,10 +1058,7 @@ function findAuthorizationHeaders(text, replacement) {
   for (const match of text.matchAll(AUTH_HEADER_RE)) {
     if (match.index < covered) continue;
     let start = match.index + match[0].length;
-    if (match[1] && matchEnd(FIELD_RE, text, start - match[2].length) !== -1) continue;
-    bracketAt = start - match[2].length;
-    bracket = text[bracketAt] in CLOSING_BRACKET ? text[bracketAt] : '';
-    if (text.startsWith(replacement, bracketAt)) start = bracketAt;
+    if (text.startsWith(replacement, start - match[1].length)) start -= match[1].length;
     const opening = openingQuote(text, start);
     if (opening) start = opening.valueStart;
     if (!opening && start >= lineEnd) lineEnd = headerValueEnd(text, start);
@@ -1174,39 +1070,19 @@ function findAuthorizationHeaders(text, replacement) {
     const rest = scheme ? value.slice(scheme[0].length) : '';
     const restStart = end - rest.length;
     const isKnownScheme = AUTH_TOKEN_SCHEMES.has(name) || AUTH_PARAMETER_SCHEMES.has(name);
-    if (rest.length === 0 && AUTH_LONE_SCHEME_RE.test(value)) {
-      const from = nextLineValue(text, end);
-      if (!opening && AUTH_PARAMETER_SCHEMES.has(value.trim().toLowerCase())) {
-        const next = matchEnd(AUTH_FOLDED_PARAMETER_RE, text, end);
-        if (next !== -1) {
-          covered = parameterListEnd(text, headerValueEnd(text, next));
-          spans.push([matchEnd(LINE_GAP_RE, text, end), covered]);
-          continue;
-        }
-      } else if (from !== -1) {
-        const quoted = openingQuote(text, from);
-        if (quoted) spans.push([quoted.valueStart, quotedValueEnd(text, quoted.valueStart, quoted).end]);
-        else spans.push([from, credentialEnd(text, from, text.length)]);
-        continue;
-      }
-    }
     if (opening && rest.length > 0 && (isKnownScheme || name === 'bearer' || name === 'basic')) {
       spans.push([restStart, end]);
       continue;
     }
-    if (name === 'bearer' || name === 'basic') {
-      // findAuthSchemeTokens knows the plain and the quoted form.
-      if (/^(?:[[(]|[<{](?![A-Za-z _-]*[>}]))/.test(rest)) take(restStart, end, false);
-      continue;
-    }
+    if (name === 'bearer' || name === 'basic') continue;
     // Digest and similar schemes carry a list of parameters up to the end of the value.
     if (AUTH_PARAMETER_SCHEMES.has(name) && nextEquals < restStart) {
       nextEquals = text.indexOf('=', restStart);
       if (nextEquals === -1) nextEquals = text.length;
     }
     if ((AUTH_PARAMETER_SCHEMES.has(name) && nextEquals < end) || AUTH_QUOTED_PARAMETER_RE.test(rest)) {
-      covered = opening ? end : parameterListEnd(text, end);
-      spans.push([restStart, covered]);
+      spans.push([restStart, end]);
+      covered = end;
       continue;
     }
     // A quoted value of more than one word that holds a credential goes as a whole.
@@ -1233,8 +1109,6 @@ function findAuthorizationHeaders(text, replacement) {
   }
   return spans;
 }
-
-const FOLDED_COOKIE_RE = /(?:\r\n?|\n)[ \t]+(?=[^\s=;,]{1,64}=)/y;
 
 function matchCookieHeaderName(text, index) {
   const first = text.charCodeAt(index) | 32;
@@ -1267,16 +1141,12 @@ function findCookieHeaders(text, replacement) {
     }
     const nameQuote = openingQuote(text, cursor);
     if (nameQuote) cursor = nameQuote.valueStart;
-    cursor = skipToSign(text, cursor);
-    if (text.charCodeAt(cursor) !== 58 && !text.startsWith('=>', cursor)) {
+    cursor = skipBlanks(text, cursor);
+    if (text.charCodeAt(cursor) !== 58) {
       index += 1;
       continue;
     }
-    cursor = skipBlanks(text, matchEnd(SIGN_RE, text, cursor));
-    if (nameQuote) cursor = Math.max(cursor, matchEnd(STRING_PREFIX_RE, text, cursor));
-    // A header can go on in the next line, which then starts with a blank.
-    const folded = matchEnd(FOLDED_COOKIE_RE, text, cursor);
-    if (folded !== -1) cursor = folded;
+    cursor = skipBlanks(text, cursor + 1);
     const opening = nameQuote ? openingQuote(text, cursor) : null;
     let valueEnd = cursor;
     let resume = 0;
@@ -1312,9 +1182,6 @@ function matchGenericSecretKey(text, index) {
     let ki = 1;
     while (ki < canonical.length) {
       while (isKeySeparator(text.charCodeAt(ti))) ti += 1;
-      // A long line that was broken inside the name.
-      if (text.charCodeAt(ti) === 13) ti += 1;
-      if (text.charCodeAt(ti) === 10) ti += 1;
       // The names are lower case letters, and only a letter becomes one with this bit set.
       if ((text.charCodeAt(ti) | 32) !== canonical.charCodeAt(ki)) break;
       ti += 1;
@@ -1323,23 +1190,6 @@ function matchGenericSecretKey(text, index) {
     if (ki === canonical.length && !isAsciiAlphaNumeric(text.charCodeAt(ti))) return { end: ti, canonical };
   }
   return null;
-}
-
-// The signs of a few languages: : = == === := =>
-const SIGN_RE = /=>|:=|={1,3}|:/y;
-// A letter in front of a quoted text: b'x' in Python.
-const STRING_PREFIX_RE = /[bBuUrRfF]{1,2}(?=\\*["'])/y;
-const LIST_START_RE = /[[(][ \t]*(?=(?:[bBuUrRfF]{1,2})?\\*["'])/y;
-const NEXT_ITEM_RE = /[ \t]*,[ \t]*(?:[bBuUrRfF]{1,2})?(?=\\*["'])/y;
-
-const FOLDER_RE = /[\\/~]|[A-Za-z]:[\\/]/y;
-
-/** A list, an object or <a placeholder>. A secret can start with a bracket too. */
-function isPlaceholder(text, start, end) {
-  if (!'[({<'.includes(text.charAt(start))) return false;
-  let stop = end;
-  while (stop > start && '])}>'.includes(text[stop - 1])) stop -= 1;
-  return !looksLikeCredential(text, start + 1, stop);
 }
 
 function findGenericKeyValues(text, replacement) {
@@ -1360,63 +1210,38 @@ function findGenericKeyValues(text, replacement) {
     } else {
       keyMatch = matchGenericSecretKey(text, index);
     }
-    // A key name behind a separator ends a longer name, as in DB_PASSWORD.
-    const isLonger = keyMatch && !isAsciiWordBoundaryBefore(text, index);
-    if (!keyMatch || (isLonger && (text.charCodeAt(index - 1) !== 95 || isKeySeparator(text.charCodeAt(index))))) {
+    if (!keyMatch || !isAsciiWordBoundaryBefore(text, index)) {
       index += 1;
       continue;
     }
     const keyQuote = openingQuote(text, keyMatch.end);
-    let cursor = skipToSign(text, keyQuote ? keyQuote.valueStart : keyMatch.end);
-    // [password] => x
-    if (text.charCodeAt(cursor) === 93) cursor = skipBlanks(text, cursor + 1);
+    let cursor = skipBlanks(text, keyQuote ? keyQuote.valueStart : keyMatch.end);
     if (!isAssignment(text.charCodeAt(cursor))) {
       index += 1;
       continue;
     }
-    cursor = skipBlanks(text, matchEnd(SIGN_RE, text, cursor));
-    const lineStart = nextLineValue(text, cursor);
-    if (lineStart !== -1) cursor = lineStart;
-    const listStart = matchEnd(LIST_START_RE, text, cursor);
-    if (listStart !== -1) cursor = listStart;
-    cursor = Math.max(cursor, matchEnd(STRING_PREFIX_RE, text, cursor));
+    cursor = skipBlanks(text, cursor + 1);
 
-    let opening = openingQuote(text, cursor);
-    // The shell keeps the current folder in PWD.
-    if (keyMatch.canonical === 'pwd' && matchEnd(FOLDER_RE, text, opening ? opening.valueStart : cursor) !== -1) {
-      index = keyMatch.end;
-      continue;
-    }
+    const opening = openingQuote(text, cursor);
     if (opening) {
-      while (opening) {
-        const { end, resume } = quotedValueEnd(text, opening.valueStart, opening);
-        if (end > opening.valueStart) {
-          spans.push(opening.valueStart, end);
-          index = resume;
-        } else {
-          index = opening.valueStart;
-        }
-        const next = listStart !== -1 && resume > end ? matchEnd(NEXT_ITEM_RE, text, resume) : -1;
-        opening = next === -1 ? null : openingQuote(text, next);
+      const { end, resume } = quotedValueEnd(text, opening.valueStart, opening);
+      if (end > opening.valueStart) {
+        spans.push(opening.valueStart, end);
+        index = resume;
+      } else {
+        index = opening.valueStart;
       }
       continue;
     }
 
-    // The shell form ${DB_PASSWORD:-x} ends at its bracket.
-    const inShellForm = isLonger && text.startsWith('${', lastWordStart(text, 0, index) - 2);
     let valueEnd = cursor;
-    while (valueEnd < text.length && !isValueDelimiter(text.charCodeAt(valueEnd)) && !(inShellForm && text.charCodeAt(valueEnd) === 125)) valueEnd += 1;
-    if (isLonger && isPlaceholder(text, cursor, valueEnd)) {
-      index = keyMatch.end;
-      continue;
-    }
+    while (valueEnd < text.length && !isValueDelimiter(text.charCodeAt(valueEnd))) valueEnd += 1;
     // The backslashes behind an earlier mask belong to the quote that follows.
     if (isQuote(text.charCodeAt(valueEnd)) && text.startsWith(replacement, cursor) && skipBackslashes(text, cursor + replacement.length) === valueEnd) valueEnd = cursor + replacement.length;
     if (valueEnd > cursor) {
       spans.push(cursor, valueEnd);
-      // The value can be a key name with a value of its own: token: password: x or token=password = x
-      if (isAssignment(text.charCodeAt(valueEnd - 1))) index = lastWordStart(text, cursor, valueEnd - 1);
-      else index = isAssignment(text.charCodeAt(skipBlanks(text, valueEnd))) ? lastWordStart(text, cursor, valueEnd) : valueEnd;
+      // The value can be a key name with a value of its own: token: password: x
+      index = isAssignment(text.charCodeAt(valueEnd - 1)) ? lastWordStart(text, cursor, valueEnd - 1) : valueEnd;
     } else {
       index += 1;
     }
@@ -1433,7 +1258,7 @@ const JWT_RE = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]+\.(?:[A-Za
 
 const VENDOR_TOKEN_PATTERNS = Object.freeze([
   /(?<![A-Z0-9])(?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA)[A-Z0-9]{16}(?![A-Z0-9])/g,
-  /(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,})(?![A-Za-z0-9_])/g,
+  /(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})(?![A-Za-z0-9_])/g,
   /(?<![A-Za-z0-9_])(?:[sr]k_(?:live|test)_[A-Za-z0-9]{12,}|whsec_[A-Za-z0-9]{12,})(?![A-Za-z0-9_])/g,
   /(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9])/g,
   /(?<![A-Za-z0-9])xapp-[A-Za-z0-9-]{10,}(?![A-Za-z0-9])/g,
@@ -1441,13 +1266,8 @@ const VENDOR_TOKEN_PATTERNS = Object.freeze([
   /(?<![A-Za-z0-9])sk-(?:proj-)?[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g,
   /(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{30,}(?![A-Za-z0-9_])/g,
   /(?<![A-Za-z0-9_-])pypi-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g,
-  /(?<![A-Za-z0-9_-])AIza[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/g,
-  /(?<![A-Za-z0-9_])dop_v1_[a-f0-9]{64}(?![A-Za-z0-9_])/g,
-  /(?<!\d)\d{8,10}:[A-Za-z0-9_-]{30,80}(?![A-Za-z0-9_-])/g
+  /(?<![A-Za-z0-9_-])AIza[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/g
 ]);
-
-// Most lines hold none of these starts, and then the patterns need not run.
-const VENDOR_HINT_RE = /A[A-Z]{3}[A-Z0-9]{16}|gh[pousr]_|github_pat_|glpat-|[sr]k_|whsec_|xox|xapp-|sk-|npm_|pypi-|AIza|dop_v1_|\d{8}:/;
 
 function findPattern(text, pattern, accept) {
   const spans = [];
@@ -1551,12 +1371,11 @@ const VIEW_NEEDED_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\uffff\\%]|\[\d{1,3}[;mK
 const SECRET_START_RE = new RegExp(
   '[_-]{0,8}(?:' + GENERIC_SECRET_KEYS.map((key) => key.split('').join('[_-]{0,8}')).join('|') + ')' +
   '[\\\\"\']{0,8}[ \\t]{0,64}[:=]|(?:proxy-)?authorization|(?:set-)?cookie|(?:bearer|basic)[ \\t]|' +
-  'A[A-Z]{3}[A-Z0-9]{16}|gh[pousr]_|github_pat_|glpat-|dop_v1_|\\d{8,10}:|[sr]k_(?:live|test)_|whsec_|xox[baprs]-|xapp-|sk-|npm_|pypi-|AIza|eyJ', 'iy'
+  'A[A-Z]{3}[A-Z0-9]{16}|gh[pousr]_|github_pat_|[sr]k_(?:live|test)_|whsec_|xox[baprs]-|xapp-|sk-|npm_|pypi-|AIza|eyJ', 'iy'
 );
 const FIXED_LENGTH_TOKENS = Object.freeze([
   [20, /^(?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA)[A-Z0-9]{16}$/],
-  [39, /^AIza[A-Za-z0-9_-]{35}$/],
-  [71, /^dop_v1_[a-f0-9]{64}$/]
+  [39, /^AIza[A-Za-z0-9_-]{35}$/]
 ]);
 const READING = Object.freeze({ WHOLE: 0, PARAMETERS: 1, START: 2 });
 const START_HINT = -1;
@@ -1667,12 +1486,6 @@ function buildView(text, reading) {
     drop(Math.min(end, Math.max(bodyStart, matchEnd(STRING_PARAMETER_RE, text, bodyStart))));
     payloadEnd = Math.max(payloadEnd, end);
   };
-  // Digits and semicolons, a sign such as ? at the start, and a colon between digits. Another sign belongs to the text.
-  const isParameter = (at, bodyStart) => {
-    const code = text.charCodeAt(at);
-    return isAsciiDigit(code) || code === 0x3b || (code >= 0x3c && code <= 0x3f && at === bodyStart) ||
-      (code === 0x3a && isAsciiDigit(text.charCodeAt(at + 1)));
-  };
   const dropCode = (bodyStart) => {
     const styleEnd = matchEnd(STYLE_CODE_RE, text, bodyStart);
     if (styleEnd !== -1) {
@@ -1680,7 +1493,7 @@ function buildView(text, reading) {
       return;
     }
     let parameterEnd = bodyStart;
-    while (isParameter(parameterEnd, bodyStart)) parameterEnd += 1;
+    while (parameterEnd < length && text.charCodeAt(parameterEnd) >= 0x30 && text.charCodeAt(parameterEnd) <= 0x3f) parameterEnd += 1;
     dropStart(bodyStart, parameterEnd);
   };
 
@@ -1778,7 +1591,7 @@ function buildDecodedView(text) {
         end = index + 3;
       }
     } else if (code === 43) code = 32;
-    else if (code <= 32 || code === 38 || code === 60 || code === 62 || code === 34) code = 10;
+    else if (code <= 32 || code === 38 || code === 60 || code === 62 || code === 34 || code === 92) code = 10;
     units[size] = code;
     starts[size] = index;
     ends[size] = end;
@@ -1850,7 +1663,6 @@ function detectionViews(text, cfg) {
     if (!view.removed) break;
     hasCodes = true;
   }
-  if (ENCODED_TEXT_RE.test(text) && NAMED_TEXT_RE.test(text)) add(buildDecodedView(text));
   return { views, hasCodes };
 }
 
@@ -1902,6 +1714,219 @@ function replaceSpans(doc, spans, replacement) {
   doc.text = output;
 }
 
+/*
+ * Added detectors.
+ *
+ * They read the same text as the detectors above and only add places to them. No detector above
+ * depends on them, so they cannot make a value readable that was masked without them.
+ */
+
+const ADDED_HINT_RE = /authorization|bearer|basic|passw|pwd|secret|token|key|ssn|session|card|cookie|glpat-|dop_v1_|:AA/i;
+const NAME_START = '(?:(?<![A-Za-z0-9])|(?<=\\\\[nrt]))';
+const STRING_PREFIX = '(?:[bBuUrRfF]{1,2}(?=\\\\*["\']))?';
+const SECRET_NAME = '(?:(?:aws[_-]?)?secret[_-]?access[_-]?key|(?:access|refresh|csrf|xsrf)[_-]?token|client[_-]?secret|session[_-]?(?:id|key)|' +
+  '(?:private|access|encryption|api)[_-]?key|credit[_-]?card|pass[_-]?word|passwd|pwd|secret|token|ssn)';
+// A name, also as the end of a longer one (DB_PASSWORD), its sign, and at most one line break behind the sign.
+const NAMED_VALUE_RE = new RegExp(
+  NAME_START + SECRET_NAME + '(\\\\*["\'])?(\\])?[ \\t]*(=>|:=|:(?!:)|=(?!=))[ \\t]*((?:\\r\\n?|\\n|(?:\\\\+[rnt])+)[ \\t]*)?' +
+  '([[(][ \\t]*(?=(?:[bBuUrRfF]{1,2})?\\\\*["\']))?' + STRING_PREFIX, 'gi'
+);
+const NEXT_ITEM_RE = new RegExp('[ \\t]*,[ \\t]*' + STRING_PREFIX + '(?=\\\\*["\'])', 'y');
+// A closing bracket ends a value only where the text around it goes on: connect(pwd=x)
+const UNQUOTED_VALUE_RE = /(?:[^\x00-\x20,;&"')\]}>]+|[)\]}>]+(?![\x00-\x20,;&"'.:$`|\\([{<)\]}>]|(?<=\})@|$))+/y;
+const NAME_AS_VALUE_RE = new RegExp('^(?:[A-Za-z0-9_-]*[_-])?' + SECRET_NAME + '$', 'i');
+// What follows a quote that ends the text around a name: {"prompt":"PWD:","ok":true}
+const BEHIND_CLOSING_QUOTE_RE = /[ \t]*(?:[,;:}\])\r\n]|\\+[nr"']|$)/y;
+const NO_SECRET_RE = /^(?:true|false|null|none|nil|undefined|yes|no|str|string|bytes|int|number|bool|boolean|any|-?\d{1,2}|<[A-Za-z ._-]*>?|\$[({].*|[A-Za-z_][A-Za-z_.]*\(\))$/i;
+const CALL_RE = /^[A-Za-z_][\w.]*\(/;
+const CLOSING_BRACKETS = { '[': ']', '(': ')', '{': '}' };
+const JSON_NUMBER_RE = /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i;
+const FOLDER_RE = /[\\/~]|[A-Za-z]:[\\/]/y;
+
+/** The end of a quoted value, or -1 if the quote ends the text around it. */
+function addedQuotedEnd(text, opening) {
+  if (matchEnd(BEHIND_CLOSING_QUOTE_RE, text, opening.valueStart) !== -1) return -1;
+  const { end } = quotedValueEnd(text, opening.valueStart, opening);
+  if (opening.quote !== 39) return end;
+  // A single quote in a JSON string does not go on into the next string.
+  for (let at = text.indexOf('"', opening.valueStart); at !== -1 && at < end; at = text.indexOf('"', at + 1)) {
+    if (text.charCodeAt(at - 1) !== 92 && matchEnd(BEHIND_CLOSING_QUOTE_RE, text, at + 1) !== -1) return at;
+  }
+  return end;
+}
+
+/** Says if an unquoted value is a list, an object, a variable, a yes or no, or another name. */
+function isNoSecret(text, start, end, quotedName) {
+  const value = text.slice(start, Math.min(end, start + 256));
+  if (NO_SECRET_RE.test(value) || !/[^[\](){}<>\\|.*?+:=-]/.test(value)) return true;
+  if (quotedName && JSON_NUMBER_RE.test(value)) return true;
+  const next = text.charCodeAt(skipBlanks(text, end));
+  const isName = /[:=]$/.test(value) ? isQuote(next) || next === 92 || NAME_AS_VALUE_RE.test(value.slice(0, -1)) : isAssignment(next) && NAME_AS_VALUE_RE.test(value);
+  if (isName) return true;
+  const closing = CLOSING_BRACKETS[value[0]];
+  return closing !== undefined && text[end] !== closing && !value.includes(closing) && !looksLikeCredential(text, start + 1, end);
+}
+
+function addNamedValues(text, replacement, hits) {
+  let covered = 0;
+  for (const match of text.matchAll(NAMED_VALUE_RE)) {
+    const [whole, nameQuote, bracket, sign, lineBreak, list] = match;
+    let start = match.index + whole.length;
+    if (start < covered) continue;
+    let opening = openingQuote(text, start);
+    const isFolder = /^.?pwd/i.test(whole) && matchEnd(FOLDER_RE, text, opening ? opening.valueStart : start) !== -1;
+    if (isFolder || text.startsWith(replacement, start)) continue;
+    if (opening) {
+      while (opening) {
+        const end = addedQuotedEnd(text, opening);
+        const behind = end === -1 ? -1 : skipBackslashes(text, end) + 1;
+        // The next line can hold a name of its own: "name": "x"
+        if (end <= opening.valueStart || (lineBreak && isAssignment(text.charCodeAt(skipBlanks(text, behind))))) break;
+        hits.push([opening.valueStart, end]);
+        const next = list ? matchEnd(NEXT_ITEM_RE, text, behind) : -1;
+        opening = next === -1 ? null : openingQuote(text, next);
+      }
+      continue;
+    }
+    if (lineBreak) continue;
+    let end = matchEnd(UNQUOTED_VALUE_RE, text, start);
+    if (end === -1) continue;
+    covered = end;
+    while (end > start && text.charCodeAt(end - 1) === 92) end -= 1;
+    if (end === start || isNoSecret(text, start, end, nameQuote === '"' || nameQuote === '\\"')) continue;
+    // In code, a call stands behind an equals sign with blanks: a_token = next(x)
+    if (sign === '=' && /[ \t]=[ \t]+$/.test(whole) && CALL_RE.test(text.slice(start, end + 1))) continue;
+    // In code, => and := stand in front of all kinds of things.
+    if (sign.length === 2 && !nameQuote && !bracket && (text.slice(start, end).includes('(') || !looksLikeCredential(text, start, end))) continue;
+    if (text[end] !== undefined && text[end] === CLOSING_BRACKETS[text[start]]) end += 1;
+    hits.push([start, end]);
+  }
+}
+
+// A line break inside a header. The next line then starts with a blank.
+const FOLD = '(?:\\r\\n?|\\n|(?:\\\\+[rn])+)[ \\t]+';
+const ADDED_HEADER_RE = new RegExp('(?<![A-Za-z0-9])authorization(?:\\\\*["\'])?\\]?[ \\t]*(?:=>|:=|[:=])[ \\t]*(' + FOLD + ')?(?:[bu]{1,2}(?=\\\\*["\']))?', 'gi');
+const ADDED_SCHEME_RE = new RegExp('([A-Za-z][A-Za-z0-9-]*)(?:(' + FOLD + ')|[ \\t]+)', 'y');
+const FOLDED_PARAMETER_RE = new RegExp(FOLD + '[A-Za-z][\\w-]{0,64}[ \\t]*=', 'y');
+const BRACKETED_VALUE_RE = /\[[^\s"',;\\[\]]+\]|\([^\s"',;\\()]+\)/y;
+// A name with a value behind it: id: x, id = x or id=x.
+const HEADER_FIELD_RE = /[A-Za-z][A-Za-z0-9]{0,23}(?:[_-][A-Za-z0-9]{1,24}){0,4}(?:[ \t]*:[ \t]*|[ \t]+=[ \t]*|=)(?![:=\s])/y;
+const DATE_OR_NUMBER_RE = /^[\d.:/+TZ-]+$/;
+
+/** Parameters can go on in the next line, which then starts with a blank. */
+function parameterListEnd(text, lineEnd) {
+  let end = lineEnd;
+  for (;;) {
+    let last = end - 1;
+    while (text.charCodeAt(last) === 32 || text.charCodeAt(last) === 9) last -= 1;
+    const next = text.charCodeAt(last) === 44 ? matchEnd(FOLDED_PARAMETER_RE, text, end) : -1;
+    if (next === -1) return end;
+    end = headerValueEnd(text, next);
+  }
+}
+
+function addHeaderValues(text, replacement, hits) {
+  let covered = 0;
+  let lineEnd = -1;
+  for (const match of text.matchAll(ADDED_HEADER_RE)) {
+    let start = match.index + match[0].length;
+    if (start < covered || text.startsWith(replacement, start)) continue;
+    const bracketEnd = matchEnd(BRACKETED_VALUE_RE, text, start);
+    if (bracketEnd !== -1 && !match[1] && looksLikeCredential(text, start + 1, bracketEnd - 1)) {
+      hits.push([start, bracketEnd]);
+      continue;
+    }
+    const outer = openingQuote(text, start);
+    if (outer) start = outer.valueStart;
+    else if (start >= lineEnd) lineEnd = headerValueEnd(text, start);
+    let end = outer ? quotedValueEnd(text, start, outer).end : lineEnd;
+    ADDED_SCHEME_RE.lastIndex = start;
+    const scheme = ADDED_SCHEME_RE.exec(text);
+    const name = scheme ? scheme[1].toLowerCase() : '';
+    const isPlainScheme = name === 'bearer' || name === 'basic';
+    const isKnown = isPlainScheme || AUTH_TOKEN_SCHEMES.has(name) || AUTH_PARAMETER_SCHEMES.has(name);
+    const isFolded = Boolean(match[1] || (scheme && scheme[2]));
+    if (isFolded && !isKnown) continue;
+    let cursor = scheme ? ADDED_SCHEME_RE.lastIndex : start;
+    if (cursor > end) {
+      if (outer) continue;
+      end = headerValueEnd(text, cursor);
+    }
+    if (text.startsWith(replacement, cursor)) continue;
+    if (AUTH_PARAMETER_SCHEMES.has(name)) {
+      if (outer) continue;
+      const listEnd = parameterListEnd(text, end);
+      if (listEnd > end || (isFolded && text.slice(cursor, end).includes('='))) {
+        hits.push([cursor, listEnd]);
+        covered = listEnd;
+      }
+      continue;
+    }
+    let hasField = false;
+    for (let count = 0; count < 3 && !isPlainScheme; count += 1) {
+      const next = matchEnd(HEADER_FIELD_RE, text, cursor);
+      if (next === -1 || next >= end) break;
+      hasField = true;
+      cursor = next;
+    }
+    const opening = isPlainScheme ? null : openingQuote(text, cursor);
+    if (opening && opening.valueStart < end) {
+      const stop = Math.min(addedQuotedEnd(text, opening), end);
+      const isValue = stop > opening.valueStart && !/\s/.test(text[opening.valueStart]) && !text.startsWith(replacement, opening.valueStart);
+      if (isValue && (isKnown || hasCredential(text, opening.valueStart, stop))) hits.push([opening.valueStart, stop]);
+      continue;
+    }
+    if (!hasField && !isFolded) continue;
+    const stop = credentialEnd(text, cursor, end);
+    if (stop !== -1 && looksLikeCredential(text, cursor, stop) && !DATE_OR_NUMBER_RE.test(text.slice(cursor, Math.min(stop, cursor + 64)))) {
+      hits.push([cursor, stop]);
+      covered = stop;
+    }
+  }
+}
+
+const PLAIN_SCHEME_RE = /(?<![A-Za-z0-9_])(?:bearer|basic)[ \t]+/gi;
+// Some servers use other signs too, for example 12|abc. They count between two parts of the token.
+const LONG_TOKEN_RE = /[A-Za-z0-9._~+/=-]+(?:[!#$%()*:<>?@[\]^`{|}]+(?!(?:bearer|basic)[ \t])[._~+/=-]*[A-Za-z0-9][A-Za-z0-9._~+/=-]*)*/iy;
+
+function addPlainSchemeTokens(text, replacement, hits) {
+  for (const match of text.matchAll(PLAIN_SCHEME_RE)) {
+    const start = match.index + match[0].length;
+    const inHeader = hasAuthorizationHeaderContext(text, match.index);
+    const opening = openingQuote(text, start);
+    const from = opening ? opening.valueStart : start;
+    const to = matchEnd(LONG_TOKEN_RE, text, from);
+    if (to === -1) {
+      if (!inHeader || opening || !'[(<{'.includes(text.charAt(start)) || text.startsWith(replacement, start)) continue;
+      const stop = credentialEnd(text, start, text.length);
+      if (stop > start + 1 && looksLikeCredential(text, start + 1, stop) && !/^<[A-Za-z ._-]*>?$/.test(text.slice(start, stop))) hits.push([start, stop]);
+      continue;
+    }
+    const token = text.slice(from, to);
+    if (!inHeader && !(looksLikeTokenShape(token) && (opening ? !/[^A-Za-z0-9._~+/=|-]/.test(token) : /^\d+\|/.test(token)))) continue;
+    const end = opening ? addedQuotedEnd(text, opening) : to;
+    if (end > from) hits.push([from, end]);
+  }
+}
+
+const COOKIE_PAIR_RE = /(["'])(?:set-)?cookie\1[ \t]*=>[ \t]*(?=["'])/gi;
+const ADDED_TOKEN_RE = new RegExp(NAME_START + '(?<!_)(?:glpat-[A-Za-z0-9_-]{20,}|dop_v1_[a-f0-9]{64}|\\d{8,10}:AA[A-Za-z0-9_-]{33})(?![A-Za-z0-9_-])', 'g');
+
+function findAddedValues(text, replacement) {
+  const hits = [];
+  if (!ADDED_HINT_RE.test(text)) return hits;
+  addNamedValues(text, replacement, hits);
+  if (/authorization/i.test(text)) addHeaderValues(text, replacement, hits);
+  addPlainSchemeTokens(text, replacement, hits);
+  for (const match of text.matchAll(COOKIE_PAIR_RE)) {
+    const opening = openingQuote(text, match.index + match[0].length);
+    const end = addedQuotedEnd(text, opening);
+    if (end > opening.valueStart) hits.push([opening.valueStart, end]);
+  }
+  for (const match of text.matchAll(ADDED_TOKEN_RE)) hits.push([match.index, match.index + match[0].length]);
+  return hits;
+}
+
 /**
  * Matches that must not depend on runDetectors. There a mask can cover a key name, and the next
  * detector then no longer finds the value behind it. Here every detector reads the same text.
@@ -1936,7 +1961,7 @@ function runDetectors(doc, extraSecrets, cfg) {
   apply((text) => findCookieHeaders(text, replacement));
   apply((text) => findGenericKeyValues(text, replacement));
   apply((text) => findPattern(text, JWT_RE));
-  if (VENDOR_HINT_RE.test(doc.text)) for (const pattern of VENDOR_TOKEN_PATTERNS) apply((text) => findPattern(text, pattern));
+  for (const pattern of VENDOR_TOKEN_PATTERNS) apply((text) => findPattern(text, pattern));
   apply((text) => findExtraSecrets(text, extraSecrets, 1).flat());
   if (pii.luhnCard) apply(findLuhnCards);
   if (pii.ssn) apply((text) => findPattern(text, SSN_RE, validSsn));
@@ -1955,6 +1980,12 @@ function visibleSecrets(cfg) {
   return secrets;
 }
 
+function findAll(text, part) {
+  const hits = [];
+  for (let index = text.indexOf(part); index !== -1; index = text.indexOf(part, index + part.length)) hits.push([index, index + part.length]);
+  return hits;
+}
+
 /** The places of the terminal codes that canonicalizeLine removes. */
 function terminalCodes(text) {
   const codes = [];
@@ -1971,41 +2002,49 @@ function terminalCodes(text) {
 }
 
 /**
- * With withoutCodes set, terminal codes are removed as well. They are found in the original text, so a
- * replacement cannot turn a rest of a code into another one, or bring back text that a code hides.
+ * The places to mask, in order and apart from each other. The detectors of the first group stand for
+ * themselves. The added ones can only make the second list longer, never the first one shorter.
  */
-function redactSecretsCore(text, cfg, withoutCodes = false) {
-  const codes = withoutCodes ? terminalCodes(text) : [];
+function findPlaces(text, cfg, withAdded) {
+  const { replacement } = cfg;
   const { views, hasCodes } = detectionViews(text, cfg);
   const extraSecrets = visibleSecrets(cfg);
   const doc = { text, length: text.length, starts: null, ends: null, hits: [] };
+  // A detector can replace a part of a short caller secret, so note where they all are first.
   // If the text holds codes, only the views count here, so no code is part of a header value.
-  const named = hasCodes ? [] : findNamedValues(text, cfg.replacement);
-  if (views.length > 0 || extraSecrets.length > 0 || named.length > 0) {
-    doc.starts = new Int32Array(text.length);
-    doc.ends = new Int32Array(text.length);
+  const found = findExtraSecrets(text, extraSecrets, 1).concat(hasCodes ? [] : findNamedValues(text, replacement));
+  // A mask from an earlier pass stays whole.
+  const added = withAdded ? findAll(text, replacement).concat(hasCodes ? [] : findAddedValues(text, replacement)) : [];
+  runDetectors(doc, extraSecrets, cfg);
+  if (doc.text !== text || extraSecrets.length > 0) {
+    // Something was found, so do it again and note where.
+    Object.assign(doc, { text, starts: new Int32Array(text.length), ends: new Int32Array(text.length) });
     for (let i = 0; i < text.length; i += 1) {
       doc.starts[i] = i;
       doc.ends[i] = i + 1;
     }
+    runDetectors(doc, extraSecrets, cfg);
   }
-  // A detector can replace a part of a short caller secret, so note where they all are first.
-  const found = findExtraSecrets(text, extraSecrets, 1).concat(named);
-  runDetectors(doc, extraSecrets, cfg);
-  for (const view of views) {
+  const search = (view, foundHere, addedHere) => {
     const viewDoc = { text: view.text, length: text.length, starts: view.starts, ends: view.ends, hits: [] };
-    const exact = findExtraSecrets(view.text, extraSecrets, 1).concat(findNamedValues(view.text, cfg.replacement))
-      .map(([start, end]) => originalSpan(viewDoc, start, end));
+    const toOriginal = ([start, end]) => originalSpan(viewDoc, start, end);
+    const note = (hits, target) => {
+      for (const hit of hits) if (hit[1] > hit[0]) target.push(hit);
+    };
+    if (withAdded) note(findAddedValues(view.text, replacement).map(toOriginal), addedHere);
+    note(findExtraSecrets(view.text, extraSecrets, 1).concat(findNamedValues(view.text, replacement)).map(toOriginal), foundHere);
     runDetectors(viewDoc, extraSecrets, cfg);
-    for (const hit of [exact, viewDoc.hits].flat()) if (hit[1] > hit[0]) found.push(hit);
-  }
-  if (found.length === 0 && codes.length === 0) return doc.text;
+    note(viewDoc.hits, foundHere);
+  };
+  for (const view of views) search(view, found, added);
+  if (withAdded && ENCODED_TEXT_RE.test(text) && NAMED_TEXT_RE.test(text)) search(buildDecodedView(text), added, added);
+  const first = mergeHits(doc.hits.concat(found));
+  return { first, all: added.length === 0 ? first : mergeHits(first.concat(added)) };
+}
 
-  const known = mergeHits(doc.hits);
-  const merged = mergeHits(known.concat(found));
-  if (codes.length === 0 && merged.length === known.length && merged.every((hit, i) => hit[0] === known[i][0] && hit[1] === known[i][1])) return doc.text;
-
-  const chunks = [];
+/** The text with its places masked and its codes removed, in pieces: what is shown, and from where to where it stands for the text. */
+function maskedPieces(text, places, codes, replacement) {
+  const pieces = [];
   let index = 0;
   let next = 0;
   // Copy up to end without codes. Says whether anything was there.
@@ -2017,19 +2056,70 @@ function redactSecretsCore(text, cfg, withoutCodes = false) {
       const stop = Math.min(end, next < codes.length ? codes[next][inCode ? 1 : 0] : end);
       if (!inCode) {
         seen = true;
-        if (keep) chunks.push(text.slice(index, stop));
+        if (keep) pieces.push([text.slice(index, stop), index, stop]);
       }
       index = stop;
     }
     return seen;
   };
-  for (const [start, end] of merged) {
+  for (const [start, end] of places) {
     copy(start, true);
     const hidden = start === end && next < codes.length && codes[next][0] < start && start < codes[next][1];
-    if (copy(end, false) || (start === end && !hidden)) chunks.push(cfg.replacement);
+    if (copy(end, false) || (start === end && !hidden)) pieces.push([replacement, start, end]);
   }
   copy(text.length, true);
-  return chunks.join('');
+  return pieces;
+}
+
+/**
+ * A record is read a second time after canonicalizeLine, when a line break is written out as text. An added
+ * mask must not hide a name that the detectors need then, so what they find is looked up here.
+ */
+function secondReading(text, places, codes, cfg) {
+  const chunks = [];
+  const starts = [];
+  const ends = [];
+  for (const [shown, from, to] of maskedPieces(text, places, codes, cfg.replacement)) {
+    const isCopy = to - from === shown.length && text.startsWith(shown, from);
+    for (let i = 0; i < shown.length;) {
+      const width = isHighSurrogate(shown.charCodeAt(i)) && isLowSurrogate(shown.charCodeAt(i + 1)) ? 2 : 1;
+      const written = isCopy ? canonicalizeLine(shown.slice(i, i + width), cfg) : shown.slice(i, i + width);
+      chunks.push(written);
+      for (let j = 0; j < written.length; j += 1) {
+        starts.push(isCopy ? from + i : from);
+        ends.push(isCopy ? from + i + width : to);
+      }
+      i += width;
+    }
+  }
+  const view = { starts, ends, length: text.length };
+  return findPlaces(chunks.join(''), cfg, false).first.map(([start, end]) => originalSpan(view, start, end)).filter(([start, end]) => end > start);
+}
+
+/**
+ * With withoutCodes set, terminal codes are removed as well. They are found in the original text, so a
+ * replacement cannot turn a rest of a code into another one, or bring back text that a code hides.
+ */
+function redactOnce(text, cfg, withoutCodes) {
+  const codes = withoutCodes ? terminalCodes(text) : [];
+  const { first, all } = findPlaces(text, cfg, true);
+  const places = withoutCodes && all !== first ? mergeHits(all.concat(secondReading(text, first, codes, cfg))) : all;
+  if (places.length === 0 && codes.length === 0) return text;
+  return maskedPieces(text, places, codes, cfg.replacement).map((piece) => piece[0]).join('');
+}
+
+/**
+ * With the default mask, repeats until nothing changes, so a text that was masked before stays as it is.
+ * Each pass only masks more. A mask of the caller can look like a secret itself, so it gets one pass.
+ */
+function redactSecretsCore(text, cfg) {
+  let output = redactOnce(text, cfg, false);
+  if (cfg.replacement !== DEFAULT_REPLACEMENT) return output;
+  for (let pass = 0, last = text; pass < 8 && output !== last && output.includes(cfg.replacement); pass += 1) {
+    last = output;
+    output = redactOnce(last, cfg, false);
+  }
+  return output;
 }
 
 function redactSecrets(text, options) {
@@ -2039,7 +2129,7 @@ function redactSecrets(text, options) {
 }
 
 function sanitizeAndRedactString(text, cfg) {
-  const initiallyRedacted = redactSecretsCore(text, cfg, true);
+  const initiallyRedacted = redactOnce(text, cfg, true);
   const canonical = canonicalizeLine(initiallyRedacted, cfg);
   const redacted = redactSecretsCore(canonical, cfg);
   return truncateCanonicalText(redacted, cfg);
@@ -2052,7 +2142,7 @@ function visibleKeyName(key) {
 
 /** Whether the last parts of a longer name are a built-in key name, as in db_password. */
 function endsInSensitiveName(key) {
-  const parts = key.split(/[-_. \t]+/).map(normalizeKeyName).filter((part) => part !== '');
+  const parts = key.split(/[-_.]+/).map(normalizeKeyName).filter((part) => part !== '');
   // No built-in name has more parts than the longest one has letters.
   for (let i = Math.max(1, parts.length - 18); i < parts.length; i += 1) {
     if (BUILTIN_SENSITIVE_KEYS.has(parts.slice(i).join(''))) return true;
