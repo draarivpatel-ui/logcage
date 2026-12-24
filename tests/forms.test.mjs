@@ -74,6 +74,15 @@ for (const [label, module] of MODULES) {
     for (const input of ['cookies => none set', 'a := b', 'x => y', 'tokens[0] => y', 'token: ', 'token =>']) assert.equal(module.redactSecrets(input), input);
   });
 
+  test(label + ' knows the same key names in text as in records', () => {
+    for (const key of ['pwd', 'access_key', 'sessionKey', 'encryption-key', 'csrf_token', 'XSRF-Token']) {
+      check(module, [[key + '=' + V, key + '=' + R], ['{"' + key + '": "' + V + ' x"}', '{"' + key + '": "' + R + '"}']]);
+      assert.equal(module.sanitizeLogRecord({ [key]: V })[key], R);
+    }
+    for (const input of ['bob : TTY=x ; PWD=/home/bob ; USER=root', 'PWD="/home/a b"', 'pwd: ~/src', 'PWD=C:\\src']) assert.equal(module.redactSecrets(input), input);
+    for (const input of ['12:34:56', '1234567890: a sentence', 'id 12345678:' + 'a'.repeat(29)]) assert.equal(module.redactSecrets(input), input);
+  });
+
   test(label + ' finds a value behind a line break', () => {
     for (const br of ['\n', '\r\n', '\\n', '\\r\\n', '\\t']) {
       check(module, [

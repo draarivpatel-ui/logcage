@@ -71,6 +71,9 @@ export function syntheticVendorSecrets() {
     anthropic: 'sk-' + 'ant-' + 'A1'.repeat(24),
     npm: 'npm' + '_' + 'A1'.repeat(18),
     pypi: 'pypi' + '-' + 'A1'.repeat(24),
+    gitlab: 'gl' + 'pat-' + 'A1'.repeat(10),
+    digitalocean: 'do' + 'p_v1_' + 'a1'.repeat(32),
+    telegram: '12345678' + ':' + 'A1'.repeat(17) + 'A',
     google: 'AI' + 'za' + 'A1'.repeat(17) + 'A'
   };
 }

@@ -54,7 +54,8 @@ const BUILTIN_SENSITIVE_KEYS = new Set([
 const GENERIC_SECRET_KEYS = Object.freeze([
   'awssecretaccesskey', 'secretaccesskey', 'accesstoken', 'refreshtoken',
   'clientsecret', 'privatekey', 'sessionid', 'creditcard', 'password',
-  'passwd', 'apikey', 'secret', 'token', 'ssn'
+  'passwd', 'apikey', 'secret', 'token', 'ssn', 'pwd', 'accesskey', 'sessionkey',
+  'encryptionkey', 'csrftoken', 'xsrftoken'
 ].sort((a, b) => b.length - a.length));
 
 const GENERIC_SECRET_KEYS_BY_FIRST = Object.create(null);
@@ -1306,6 +1307,8 @@ const STRING_PREFIX_RE = /[bBuUrRfF]{1,2}(?=\\*["'])/y;
 const LIST_START_RE = /[[(][ \t]*(?=(?:[bBuUrRfF]{1,2})?\\*["'])/y;
 const NEXT_ITEM_RE = /[ \t]*,[ \t]*(?:[bBuUrRfF]{1,2})?(?=\\*["'])/y;
 
+const FOLDER_RE = /[\\/~]|[A-Za-z]:[\\/]/y;
+
 function findGenericKeyValues(text, replacement) {
   const spans = [];
   let index = 0;
@@ -1344,6 +1347,11 @@ function findGenericKeyValues(text, replacement) {
     cursor = Math.max(cursor, matchEnd(STRING_PREFIX_RE, text, cursor));
 
     let opening = openingQuote(text, cursor);
+    // The shell keeps the current folder in PWD.
+    if (keyMatch.canonical === 'pwd' && matchEnd(FOLDER_RE, text, opening ? opening.valueStart : cursor) !== -1) {
+      index = keyMatch.end;
+      continue;
+    }
     if (opening) {
       while (opening) {
         const { end, resume } = quotedValueEnd(text, opening.valueStart, opening);
@@ -1383,7 +1391,7 @@ const JWT_RE = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]+\.(?:[A-Za
 
 const VENDOR_TOKEN_PATTERNS = Object.freeze([
   /(?<![A-Z0-9])(?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA)[A-Z0-9]{16}(?![A-Z0-9])/g,
-  /(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})(?![A-Za-z0-9_])/g,
+  /(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,})(?![A-Za-z0-9_])/g,
   /(?<![A-Za-z0-9_])(?:[sr]k_(?:live|test)_[A-Za-z0-9]{12,}|whsec_[A-Za-z0-9]{12,})(?![A-Za-z0-9_])/g,
   /(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9])/g,
   /(?<![A-Za-z0-9])xapp-[A-Za-z0-9-]{10,}(?![A-Za-z0-9])/g,
@@ -1391,7 +1399,9 @@ const VENDOR_TOKEN_PATTERNS = Object.freeze([
   /(?<![A-Za-z0-9])sk-(?:proj-)?[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g,
   /(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{30,}(?![A-Za-z0-9_])/g,
   /(?<![A-Za-z0-9_-])pypi-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g,
-  /(?<![A-Za-z0-9_-])AIza[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/g
+  /(?<![A-Za-z0-9_-])AIza[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/g,
+  /(?<![A-Za-z0-9_])dop_v1_[a-f0-9]{64}(?![A-Za-z0-9_])/g,
+  /(?<!\d)\d{8,10}:[A-Za-z0-9_-]{30,80}(?![A-Za-z0-9_-])/g
 ]);
 
 function findPattern(text, pattern, accept) {
@@ -1496,11 +1506,12 @@ const VIEW_NEEDED_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\uffff\\%]|\[\d{1,3}[;mK
 const SECRET_START_RE = new RegExp(
   '[_-]{0,8}(?:' + GENERIC_SECRET_KEYS.map((key) => key.split('').join('[_-]{0,8}')).join('|') + ')' +
   '[\\\\"\']{0,8}[ \\t]{0,64}[:=]|(?:proxy-)?authorization|(?:set-)?cookie|(?:bearer|basic)[ \\t]|' +
-  'A[A-Z]{3}[A-Z0-9]{16}|gh[pousr]_|github_pat_|[sr]k_(?:live|test)_|whsec_|xox[baprs]-|xapp-|sk-|npm_|pypi-|AIza|eyJ', 'iy'
+  'A[A-Z]{3}[A-Z0-9]{16}|gh[pousr]_|github_pat_|glpat-|dop_v1_|\\d{8,10}:|[sr]k_(?:live|test)_|whsec_|xox[baprs]-|xapp-|sk-|npm_|pypi-|AIza|eyJ', 'iy'
 );
 const FIXED_LENGTH_TOKENS = Object.freeze([
   [20, /^(?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA)[A-Z0-9]{16}$/],
-  [39, /^AIza[A-Za-z0-9_-]{35}$/]
+  [39, /^AIza[A-Za-z0-9_-]{35}$/],
+  [71, /^dop_v1_[a-f0-9]{64}$/]
 ]);
 const READING = Object.freeze({ WHOLE: 0, PARAMETERS: 1, START: 2 });
 const START_HINT = -1;
