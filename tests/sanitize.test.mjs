@@ -245,3 +245,33 @@ test('100KB pathological control and terminal input is bounded quickly', () => {
   assertNoTerminalControls(output);
   assert.ok(best < 150, '100KB pathological input best-of-eight took ' + best.toFixed(3) + 'ms');
 });
+
+// OSC corpus: every introducer, payload and terminator. The payload must never reach the output, and the
+// text after a terminator always must.
+const OSC_INTRODUCERS = [['7-bit OSC', '\x1b]'], ['8-bit OSC', '\x9d']];
+const OSC_TERMINATORS = [['BEL', '\x07'], ['7-bit ST', '\x1b\\'], ['8-bit ST', '\x9c']];
+const OSC_PAYLOADS = [
+  ['empty', ''],
+  ['title', '0;synthetic title'],
+  ['OSC-8 hyperlink', '8;id=1;https://example.test/path'],
+  ['OSC-52 clipboard', '52;c;U1lOVEhFVElD']
+];
+
+for (const [introducerName, introducer] of OSC_INTRODUCERS) {
+  for (const [payloadName, payload] of OSC_PAYLOADS) {
+    const label = introducerName + ' with ' + payloadName + ' payload';
+    for (const [terminatorName, terminator] of OSC_TERMINATORS) {
+      test(label + ' ends at ' + terminatorName, () => {
+        const sequence = introducer + payload + terminator;
+        assert.equal(sanitizeLogLine('before ' + sequence + 'after'), 'before after');
+        assert.equal(sanitizeLogLine(sequence + 'one ' + sequence + 'two'), 'one two');
+      });
+    }
+    test(label + ' and no terminator is dropped to the end', () => {
+      assert.equal(sanitizeLogLine('before ' + introducer + payload), 'before ');
+      // An ESC that does not start ST leaves the sequence open.
+      assert.equal(sanitizeLogLine('before ' + introducer + payload + '\x1b'), 'before ');
+      assert.equal(sanitizeLogLine('before ' + introducer + payload + '\x1b[0m tail'), 'before ');
+    });
+  }
+}
