@@ -9,6 +9,7 @@ This project follows [Semantic Versioning](https://semver.org/). Versions before
 In these cases a secret could stay readable. Look again at logs that hold one of them, and replace the secret:
 
 - An `Authorization` header with the credential in quotes behind the scheme, for example `Authorization: Token "..."`, or in brackets behind `Bearer`.
+- A `Bearer` or `Basic` token that holds a sign such as `|`, for example `Bearer 12|...` as Laravel Sanctum makes them. Only the part in front of the sign was masked.
 - An `Authorization` header with a name in front of the credential, for example `Authorization: Token user: ...`. The name was masked instead.
 - A value on the line below its key name or header name, a key name that is broken over two lines, and a terminal code that is cut off right in front of `:` or `=`. A word on the next line is only masked when it looks like a credential or is in quotes, and is not a field of its own. Parameters of `Digest` and similar schemes are masked over all their lines.
 - A value behind the signs of other languages: `"password"=>"..."` (Ruby, PHP), `password := "..."` (Go), `[password] => ...`, `token == "..."`, `b'password': b'...'` (Python) and a list such as `"password": ["..."]`. Only a part of the sign was masked. The same for `"Cookie"=>"..."`.

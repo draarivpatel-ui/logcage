@@ -37,6 +37,19 @@ for (const [label, module] of MODULES) {
     ]);
   });
 
+  test(label + ' masks a Bearer token that holds other signs', () => {
+    check(module, [
+      ['Authorization: Bearer 12|' + V + ' x', 'Authorization: Bearer ' + R + ' x'],
+      ['Bearer 12|' + V + ', x', 'Bearer ' + R + ', x'],
+      ['Authorization: Bearer "12|' + V + '"', 'Authorization: Bearer "' + R + '"'],
+      ['Bearer "12|' + V + '"', 'Bearer "' + R + '"'],
+      ['Authorization: Basic a!b$c)d', 'Authorization: Basic ' + R],
+      ['(Authorization: Bearer ' + V + ').', '(Authorization: Bearer ' + R + ').']
+    ]);
+    assert.equal(module.redactSecrets('-H "Authorization: JWT ' + V + '" https://a.test/v5/profile/'), '-H "Authorization: JWT ' + R + '" https://a.test/v5/profile/');
+    for (const input of ['[basic setup](https://a.test/docs/8/basic-setup)', 'Authorization: Bearer <token>`, or `x`', 'Basic auth(user) is on', 'bearer of: news', 'Basic auth(s)']) assert.equal(module.redactSecrets(input), input);
+  });
+
   test(label + ' takes a name behind an authorization scheme for a name', () => {
     check(module, [
       ['Authorization: Token user: ' + V, 'Authorization: Token user: ' + R],

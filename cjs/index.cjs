@@ -780,11 +780,6 @@ function isAsciiWordBoundaryBefore(text, index) {
   return !isAsciiAlphaNumeric(code) && code !== 95;
 }
 
-function isBearerTokenChar(code) {
-  return isAsciiAlphaNumeric(code) || code === 45 || code === 46 || code === 95 || code === 126 ||
-    code === 43 || code === 47 || code === 61;
-}
-
 function looksLikeTokenShape(token) {
   if (token.length < 8) return false;
   if (token.length >= 24) return true;
@@ -897,6 +892,9 @@ function hasAuthorizationHeaderContext(text, index) {
   return !isAsciiAlphaNumeric(before) && before !== 95;
 }
 
+// Some servers use other signs too, for example 12|abc. They count between two parts of the token.
+const BEARER_TOKEN_RE = /[A-Za-z0-9._~+/=-]+(?:[!#$%()*:<>?@[\]^`{|}]+[._~+/=-]*[A-Za-z0-9][A-Za-z0-9._~+/=-]*)*/y;
+
 function findAuthSchemeTokens(text) {
   const spans = [];
   let index = 0;
@@ -919,19 +917,25 @@ function findAuthSchemeTokens(text) {
     }
     const opening = openingQuote(text, blankEnd);
     const tokenStart = opening ? opening.valueStart : blankEnd;
-    let cursor = tokenStart;
-    while (cursor < text.length && isBearerTokenChar(text.charCodeAt(cursor))) cursor += 1;
-    const token = text.slice(tokenStart, cursor);
-    if (token.length === 0 || (!hasAuthorizationHeaderContext(text, index) && !looksLikeTokenShape(token))) {
+    let cursor = matchEnd(BEARER_TOKEN_RE, text, tokenStart);
+    if (cursor === -1) {
       index += 1;
       continue;
     }
+    const token = text.slice(tokenStart, cursor);
+    // Without a header the first part must look like a token: [basic setup](https://a.test/1) is none.
+    if (!hasAuthorizationHeaderContext(text, index) && !looksLikeTokenShape(/^\d+\|/.test(token) ? token : /^[A-Za-z0-9._~+/=-]+/.exec(token)[0])) {
+      index += 1;
+      continue;
+    }
+    if (opening) cursor = quotedValueEnd(text, tokenStart, opening).end;
     spans.push(tokenStart, cursor);
     index = cursor;
   }
   return spans;
 }
 
+const AUTH_HINT_RE = /authorization/i;
 const AUTH_HEADER_RE = /(?<![A-Za-z0-9])authorization(?:\\*["'])?\]?[ \t]*(?:(?:\r\n?|\n|(?:\\+[rnt])+)[ \t]*)?(?:=>|:=|[:=])[ \t]*((?:\r\n?|\n|(?:\\+[rnt])+)[ \t]*)?([[(]?(?:[bu]{1,2}(?=\\*["']))?)/gi;
 const AUTH_SCHEME_RE = /^([A-Za-z][A-Za-z0-9-]*)[ \t]+/;
 const AUTH_LONE_SCHEME_RE = /^(?:bearer|basic|token|api-?key|key|jwt|dpop|negotiate|ntlm|bot|digest|oauth|hawk|signature|mac|aws4-hmac-sha256)[ \t]*$/i;
@@ -1051,6 +1055,7 @@ function isMasked(text, index, end, replacement) {
  */
 function findAuthorizationHeaders(text, replacement) {
   const spans = [];
+  if (!AUTH_HINT_RE.test(text)) return spans;
   let covered = 0;
   // More than one header can stand in a line, so these are looked up once and kept until they are passed.
   let lineEnd = -1;
@@ -1142,8 +1147,8 @@ function findAuthorizationHeaders(text, replacement) {
         isFound = true;
         if (isCredential) nameStart = -1;
         // In x: y the first word can be a name that is unclear, so look at the second one too.
-        const next = isAssignment(text.charCodeAt(stop - 1)) ? stop : skipBlanks(text, stop);
-        if (next >= end || (next !== stop && !isAssignment(text.charCodeAt(next)))) return finish(isCredential);
+        const next = skipBlanks(text, stop);
+        if (next >= end || !(isAssignment(text.charCodeAt(stop - 1)) || isAssignment(text.charCodeAt(next)))) return finish(isCredential);
         isKnown = false;
         start = next;
       }
@@ -1191,7 +1196,7 @@ function findAuthorizationHeaders(text, replacement) {
     }
     if (name === 'bearer' || name === 'basic') {
       // findAuthSchemeTokens knows the plain and the quoted form.
-      if (/^[[({<]/.test(rest)) take(restStart, end, false);
+      if (/^(?:[[(]|[<{](?![A-Za-z _-]*[>}]))/.test(rest)) take(restStart, end, false);
       continue;
     }
     // Digest and similar schemes carry a list of parameters up to the end of the value.
@@ -1424,6 +1429,9 @@ const VENDOR_TOKEN_PATTERNS = Object.freeze([
   /(?<![A-Za-z0-9_])dop_v1_[a-f0-9]{64}(?![A-Za-z0-9_])/g,
   /(?<!\d)\d{8,10}:[A-Za-z0-9_-]{30,80}(?![A-Za-z0-9_-])/g
 ]);
+
+// Most lines hold none of these starts, and then the patterns need not run.
+const VENDOR_HINT_RE = /A[A-Z]{3}[A-Z0-9]{16}|gh[pousr]_|github_pat_|glpat-|[sr]k_|whsec_|xox|xapp-|sk-|npm_|pypi-|AIza|dop_v1_|\d{8}:/;
 
 function findPattern(text, pattern, accept) {
   const spans = [];
@@ -1730,7 +1738,9 @@ function buildView(text, reading) {
   };
 }
 
-const ENCODED_TEXT_RE = /%3[ad]|(?:bearer|basic|private)%20/i;
+const ENCODED_TEXT_RE = /%3[ad]|%20/i;
+// Without one of these there is no secret that only the decoded text shows.
+const NAMED_TEXT_RE = /%40|token|secret|passw|pwd|key|session|ssn|card|cookie|authorization|bearer|basic/i;
 
 /**
  * A view of percent-encoded text, for example an address inside another one. A character that ends an
@@ -1824,7 +1834,7 @@ function detectionViews(text, cfg) {
     if (!view.removed) break;
     hasCodes = true;
   }
-  if (ENCODED_TEXT_RE.test(text)) add(buildDecodedView(text));
+  if (ENCODED_TEXT_RE.test(text) && NAMED_TEXT_RE.test(text)) add(buildDecodedView(text));
   return { views, hasCodes };
 }
 
@@ -1910,7 +1920,7 @@ function runDetectors(doc, extraSecrets, cfg) {
   apply((text) => findCookieHeaders(text, replacement));
   apply((text) => findGenericKeyValues(text, replacement));
   apply((text) => findPattern(text, JWT_RE));
-  for (const pattern of VENDOR_TOKEN_PATTERNS) apply((text) => findPattern(text, pattern));
+  if (VENDOR_HINT_RE.test(doc.text)) for (const pattern of VENDOR_TOKEN_PATTERNS) apply((text) => findPattern(text, pattern));
   apply((text) => findExtraSecrets(text, extraSecrets, 1).flat());
   if (pii.luhnCard) apply(findLuhnCards);
   if (pii.ssn) apply((text) => findPattern(text, SSN_RE, validSsn));
