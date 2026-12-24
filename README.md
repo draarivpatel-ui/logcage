@@ -222,6 +222,7 @@ Within the documented input and option limits:
 - Standalone `redactSecrets` does not remove ANSI sequences or line breaks. Compose it with the sanitizer or use `sanitizeLogRecord` or `formatSafeJsonLog` for log output.
 - A terminal code that is cut off in the middle can be read in more than one way. `redactSecrets` tries the likely ones. If such a rest stands inside a secret, the secret can stay readable, most often when a digit follows the rest.
 - Unicode format-control coverage is intentionally table-driven for cross-version deterministic behavior. Newly assigned Unicode format characters in future standards may require a library update.
+- A raw `#`, `?` or `/` in the password of an address ends the address there, so that password stays readable. Percent-encode it.
 - Percent-encoded text is decoded once. Text that was encoded twice (`%253D`) is not searched.
 - PII detectors are optional and conservative. They are not a general data-loss-prevention system.
 - Key-value secret detection expects one of the signs `:`, `=`, `==`, `===`, `:=` and `=>`. A value on the next line is redacted when it is in quotes or looks like a token. `PWD=` with a folder is not redacted. Prose such as "the password is ..." is not treated as a key-value leak.
