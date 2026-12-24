@@ -1739,10 +1739,52 @@ const CLOSING_BRACKETS = { '[': ']', '(': ')', '{': '}' };
 const JSON_NUMBER_RE = /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i;
 const FOLDER_RE = /[\\/~]|[A-Za-z]:[\\/]/y;
 
+/** The places where a value in this kind of quote can end, and how many backslashes stand in front of each. */
+function quoteStops(text, quote) {
+  const places = [];
+  const runs = [];
+  let run = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code === 92) {
+      run += 1;
+      continue;
+    }
+    const isLineBreak = code === 10 || code === 13;
+    // A backslash takes the character behind it along, also a line break.
+    if (code === quote || (isLineBreak && run % 2 === 0)) {
+      places.push(index);
+      runs.push(isLineBreak ? -1 : run);
+    }
+    run = 0;
+  }
+  return { places, runs };
+}
+
+/** The same end as quotedValueEnd finds. Added values can overlap, so the text is read once for all of them. */
+function stopOfValue(text, { quote, level, valueStart }, stops) {
+  stops[quote] ??= quoteStops(text, quote);
+  const { places, runs } = stops[quote];
+  let low = 0;
+  let high = places.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (places[middle] < valueStart) low = middle + 1;
+    else high = middle;
+  }
+  for (; low < places.length; low += 1) {
+    const run = runs[low];
+    if (run === -1) return places[low];
+    if (run < level) return places[low] - run;
+    if (run % (2 * (level + 1)) === level) return places[low] - level;
+  }
+  return text.length;
+}
+
 /** The end of a quoted value, or -1 if the quote ends the text around it. */
-function addedQuotedEnd(text, opening) {
+function addedQuotedEnd(text, opening, stops) {
   if (matchEnd(BEHIND_CLOSING_QUOTE_RE, text, opening.valueStart) !== -1) return -1;
-  const { end } = quotedValueEnd(text, opening.valueStart, opening);
+  const end = stopOfValue(text, opening, stops);
   if (opening.quote !== 39) return end;
   // A single quote in a JSON string does not go on into the next string.
   const value = text.slice(opening.valueStart, end);
@@ -1765,7 +1807,7 @@ function isNoSecret(text, start, end, quotedName) {
   return closing !== undefined && text[end] !== closing && !value.includes(closing) && !looksLikeCredential(text, start + 1, end);
 }
 
-function addNamedValues(text, replacement, hits) {
+function addNamedValues(text, replacement, hits, stops) {
   let covered = 0;
   for (const match of text.matchAll(NAMED_VALUE_RE)) {
     const [whole, nameQuote, bracket, sign, lineBreak, list] = match;
@@ -1776,7 +1818,7 @@ function addNamedValues(text, replacement, hits) {
     if (isFolder || text.startsWith(replacement, start)) continue;
     if (opening) {
       while (opening) {
-        const end = addedQuotedEnd(text, opening);
+        const end = addedQuotedEnd(text, opening, stops);
         const behind = end === -1 ? -1 : skipBackslashes(text, end) + 1;
         // The next line can hold a name of its own: "name": "x"
         if (end <= opening.valueStart || (lineBreak && isAssignment(text.charCodeAt(skipBlanks(text, behind))))) break;
@@ -1823,7 +1865,7 @@ function parameterListEnd(text, lineEnd) {
   }
 }
 
-function addHeaderValues(text, replacement, hits) {
+function addHeaderValues(text, replacement, hits, stops) {
   let covered = 0;
   let lineEnd = -1;
   for (const match of text.matchAll(ADDED_HEADER_RE)) {
@@ -1837,7 +1879,7 @@ function addHeaderValues(text, replacement, hits) {
     const outer = openingQuote(text, start);
     if (outer) start = outer.valueStart;
     else if (start >= lineEnd) lineEnd = headerValueEnd(text, start);
-    let end = outer ? quotedValueEnd(text, start, outer).end : lineEnd;
+    let end = outer ? stopOfValue(text, outer, stops) : lineEnd;
     ADDED_SCHEME_RE.lastIndex = start;
     const scheme = ADDED_SCHEME_RE.exec(text);
     const name = scheme ? scheme[1].toLowerCase() : '';
@@ -1869,7 +1911,7 @@ function addHeaderValues(text, replacement, hits) {
     }
     const opening = isPlainScheme ? null : openingQuote(text, cursor);
     if (opening && opening.valueStart < end) {
-      const stop = Math.min(addedQuotedEnd(text, opening), end);
+      const stop = Math.min(addedQuotedEnd(text, opening, stops), end);
       const isValue = stop > opening.valueStart && !/\s/.test(text[opening.valueStart]) && !text.startsWith(replacement, opening.valueStart);
       if (isValue && (isKnown || hasCredential(text, opening.valueStart, stop))) hits.push([opening.valueStart, stop]);
       continue;
@@ -1887,7 +1929,7 @@ const PLAIN_SCHEME_RE = /(?<![A-Za-z0-9_])(?:bearer|basic)[ \t]+/gi;
 // Some servers use other signs too, for example 12|abc. They count between two parts of the token.
 const LONG_TOKEN_RE = /[A-Za-z0-9._~+/=-]+(?:[!#$%()*:<>?@[\]^`{|}]+(?!(?:bearer|basic)[ \t])[._~+/=-]*[A-Za-z0-9][A-Za-z0-9._~+/=-]*)*/iy;
 
-function addPlainSchemeTokens(text, replacement, hits) {
+function addPlainSchemeTokens(text, replacement, hits, stops) {
   for (const match of text.matchAll(PLAIN_SCHEME_RE)) {
     const start = match.index + match[0].length;
     const inHeader = hasAuthorizationHeaderContext(text, match.index);
@@ -1902,7 +1944,7 @@ function addPlainSchemeTokens(text, replacement, hits) {
     }
     const token = text.slice(from, to);
     if (!inHeader && !(looksLikeTokenShape(token) && (opening ? !/[^A-Za-z0-9._~+/=|-]/.test(token) : /^\d+\|/.test(token)))) continue;
-    const end = opening ? addedQuotedEnd(text, opening) : to;
+    const end = opening ? addedQuotedEnd(text, opening, stops) : to;
     if (end > from) hits.push([from, end]);
   }
 }
@@ -1913,12 +1955,13 @@ const ADDED_TOKEN_RE = new RegExp(NAME_START + '(?<!_)(?:glpat-[A-Za-z0-9_-]{20,
 function findAddedValues(text, replacement) {
   const hits = [];
   if (!ADDED_HINT_RE.test(text)) return hits;
-  addNamedValues(text, replacement, hits);
-  if (/authorization/i.test(text)) addHeaderValues(text, replacement, hits);
-  addPlainSchemeTokens(text, replacement, hits);
+  const stops = {};
+  addNamedValues(text, replacement, hits, stops);
+  if (/authorization/i.test(text)) addHeaderValues(text, replacement, hits, stops);
+  addPlainSchemeTokens(text, replacement, hits, stops);
   for (const match of text.matchAll(COOKIE_PAIR_RE)) {
     const opening = openingQuote(text, match.index + match[0].length);
-    const end = addedQuotedEnd(text, opening);
+    const end = addedQuotedEnd(text, opening, stops);
     if (end > opening.valueStart) hits.push([opening.valueStart, end]);
   }
   for (const match of text.matchAll(ADDED_TOKEN_RE)) hits.push([match.index, match.index + match[0].length]);

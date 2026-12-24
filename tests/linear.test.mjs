@@ -38,3 +38,17 @@ test('many values in single quotes take about as long as in double quotes', () =
   const [single, double] = [time("password=\\'"), time('password=\\"')];
   assert.ok(single < 4 * double, single + ' ms and ' + double + ' ms');
 });
+
+test('values in quotes with more and more backslashes do not read the text again and again', () => {
+  const time = (level) => {
+    let input = '';
+    for (let count = 1; input.length < 4e6; count += 1) input += 'password=' + '\\'.repeat(level(count)) + "' ";
+    return Math.min(...[0, 1].map(() => {
+      const start = process.hrtime.bigint();
+      esm.redactSecrets(input);
+      return Number(process.hrtime.bigint() - start) / 1e6;
+    }));
+  };
+  const [growing, equal] = [time((count) => count), time(() => 1400)];
+  assert.ok(growing < 5 * equal + 500, growing + ' ms and ' + equal + ' ms');
+});
