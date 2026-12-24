@@ -202,8 +202,14 @@ for (const [label, module] of MODULES) {
 
   test(label + ' masks new token shapes', () => {
     for (const token of ['gl' + 'pat-' + 'A1'.repeat(10), 'do' + 'p_v1_' + 'a1'.repeat(32), '1234567890' + ':AA' + 'A1b'.repeat(11)]) {
-      check(module, [['x ' + token + ' y', 'x ' + R + ' y'], ['u/bot' + token.replace(/^\D.*/, '') + '/x', 'u/bot' + token.replace(/^\D.*/, '') + '/x']]);
+      check(module, [['x ' + token + ' y', 'x ' + R + ' y']]);
     }
+    const bot = '1234567890' + ':AA' + 'A1b'.repeat(11);
+    check(module, [
+      ['https://api.telegram.org/bot' + bot + '/getMe', 'https://api.telegram.org/bot' + R + '/getMe'],
+      ['https://api.telegram.org/file/bot' + bot + '/a/b.jpg failed', 'https://api.telegram.org/file/bot' + R + '/a/b.jpg failed'],
+      ['robot' + bot, 'robot' + bot], ['/bot' + bot + 'x', '/bot' + bot + 'x'], ['/botgl' + 'pat-' + 'A1'.repeat(10), '/botgl' + 'pat-' + 'A1'.repeat(10)]
+    ]);
   });
 
   test(label + ' leaves the next line alone where it is no value', () => {

@@ -1950,7 +1950,8 @@ function addPlainSchemeTokens(text, replacement, hits, stops) {
 }
 
 const COOKIE_PAIR_RE = /(["'])(?:set-)?cookie\1[ \t]*=>[ \t]*(?=["'])/gi;
-const ADDED_TOKEN_RE = new RegExp(NAME_START + '(?<!_)(?:glpat-[A-Za-z0-9_-]{20,}|dop_v1_[a-f0-9]{64}|\\d{8,10}:AA[A-Za-z0-9_-]{33})(?![A-Za-z0-9_-])', 'g');
+// The Bot API of Telegram has the token in its addresses, as in /bot123456789:AA.../getMe.
+const ADDED_TOKEN_RE = new RegExp('(?:' + NAME_START + '(?<!_)|(?<=\\/bot)(?=\\d))(?:glpat-[A-Za-z0-9_-]{20,}|dop_v1_[a-f0-9]{64}|\\d{8,10}:AA[A-Za-z0-9_-]{33})(?![A-Za-z0-9_-])', 'g');
 
 function findAddedValues(text, replacement) {
   const hits = [];

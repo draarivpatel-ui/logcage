@@ -2,6 +2,12 @@
 
 This project follows [Semantic Versioning](https://semver.org/). Versions before 1.0.2 are described in the commit history.
 
+## 1.0.4 - 2026-12-24
+
+### Security
+
+- A Telegram bot token inside the address of its API stayed readable, for example `https://api.telegram.org/bot123456789:AA.../sendMessage`. Look again at logs that hold such an address, and replace the token.
+
 ## 1.0.3 - 2026-12-24
 
 ### Security
