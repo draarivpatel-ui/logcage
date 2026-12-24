@@ -90,6 +90,9 @@ for (const [label, module] of MODULES) {
       ['q=%7B%22password%22%3A%22' + V + '%20x%22%7D&n=1', 'q=%7B%22password%22%3A%22' + R + '%22%7D&n=1'],
       ['h=Authorization%3A+Token+' + V + '&n=1', 'h=Authorization%3A+Token+' + R + '&n=1'],
       ['h=Authorization%3A%20Bearer%20' + V + '%0D%0AHost%3A%20a', 'h=Authorization%3A%20Bearer%20' + R + '%0D%0AHost%3A%20a'],
+      ["h=Authorization%3A%20Token%20id%3D'" + V + "'&n=1", "h=Authorization%3A%20Token%20" + R + "&n=1"],
+      ['q=Bearer%20' + V + '&n=1', 'q=Bearer%20' + R + '&n=1'],
+      ['k=-----BEGIN%20PRIVATE%20KEY-----%0A' + V + '%0A-----END%20PRIVATE%20KEY-----&n=1', 'k=' + R + '&n=1'],
       ['h=Cookie%3A%20sid%3D' + V + '%3B%20a%3Db&n=1 HTTP/1.1', 'h=Cookie%3A%20' + R + '&n=1 HTTP/1.1']
     ]);
     for (const input of ['GET /a%3Fb%3D1?u=https%3A%2F%2Fa.test%2Fx&t=12%3A30 HTTP/1.1', 'u=a%3Db token refreshed', '100%3D%', 'u=%3A&password: ']) {
@@ -112,6 +115,13 @@ for (const [label, module] of MODULES) {
         if (br === '\\t' || name.includes(' ')) continue;
         check(module, [['Authorization: ' + name + br + ' ' + V + ' x', 'Authorization: ' + name + br + ' ' + R + ' x']]);
       }
+    }
+    for (const br of ['\n', '\r\n', '\\n', '\\r\\n']) {
+      const params = 'username="u",' + br + '  realm="r",' + br + '  response="' + V + '"';
+      check(module, [
+        ['Authorization: Digest ' + params + br + 'Host: x', 'Authorization: Digest ' + R + br + 'Host: x'],
+        ['Authorization: Digest' + br + ' ' + params + br + 'Host: x', 'Authorization: Digest' + br + ' ' + R + br + 'Host: x']
+      ]);
     }
     assert.equal(module.redactSecrets('pass\nword=' + V), 'pass\nword=' + R);
     assert.equal(module.redactSecrets('Cookie:\r\n sid=' + V + '; a=b\r\nHost: x'), 'Cookie:\r\n ' + R + '\r\nHost: x');

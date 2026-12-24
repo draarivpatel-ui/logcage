@@ -934,7 +934,8 @@ function findAuthSchemeTokens(text) {
 
 const AUTH_HEADER_RE = /(?<![A-Za-z0-9])authorization(?:\\*["'])?\]?[ \t]*(?:(?:\r\n?|\n|(?:\\+[rnt])+)[ \t]*)?(?:=>|:=|[:=])[ \t]*((?:\r\n?|\n|(?:\\+[rnt])+)[ \t]*)?([[(]?(?:[bu]{1,2}(?=\\*["']))?)/gi;
 const AUTH_SCHEME_RE = /^([A-Za-z][A-Za-z0-9-]*)[ \t]+/;
-const AUTH_LONE_SCHEME_RE = /^(?:bearer|basic|token|api-?key|key|jwt|dpop|negotiate|ntlm|bot)[ \t]*$/i;
+const AUTH_LONE_SCHEME_RE = /^(?:bearer|basic|token|api-?key|key|jwt|dpop|negotiate|ntlm|bot|digest|oauth|hawk|signature|mac|aws4-hmac-sha256)[ \t]*$/i;
+const AUTH_FOLDED_PARAMETER_RE = /(?:\r\n?|\n|(?:\\+[rn])+)[ \t]+[A-Za-z][\w-]{0,64}[ \t]*=/y;
 const AUTH_CREDENTIAL_RE = /[^\s"',;\\]+/y;
 // A name with a value behind it: id: x or id = x.
 const AUTH_NAME_RE = /[A-Za-z]{1,24}(?:[_-][A-Za-z]{1,24}){0,4}(?:[ \t]*[:=])+(?=[ \t]*[^\s,;:=])/y;
@@ -969,6 +970,18 @@ function headerValueEnd(text, start) {
 }
 
 const CLOSING_BRACKET = Object.freeze({ '[': 93, '(': 41 });
+
+/** Parameters can go on in the next line, which then starts with a blank. */
+function parameterListEnd(text, lineEnd) {
+  let end = lineEnd;
+  for (;;) {
+    let last = end - 1;
+    while (text.charCodeAt(last) === 32 || text.charCodeAt(last) === 9) last -= 1;
+    const next = text.charCodeAt(last) === 44 ? matchEnd(AUTH_FOLDED_PARAMETER_RE, text, end) : -1;
+    if (next === -1) return end;
+    end = headerValueEnd(text, next);
+  }
+}
 
 // Words that are no credential although they hold a symbol: role-based, or a name in program code.
 const TWO_WORDS_RE = /^[A-Z]?[a-z]+-[A-Z]?[a-z]+$/;
@@ -1158,7 +1171,14 @@ function findAuthorizationHeaders(text, replacement) {
     const isKnownScheme = AUTH_TOKEN_SCHEMES.has(name) || AUTH_PARAMETER_SCHEMES.has(name);
     if (rest.length === 0 && AUTH_LONE_SCHEME_RE.test(value)) {
       const from = nextLineValue(text, end);
-      if (from !== -1) {
+      if (!opening && AUTH_PARAMETER_SCHEMES.has(value.trim().toLowerCase())) {
+        const next = matchEnd(AUTH_FOLDED_PARAMETER_RE, text, end);
+        if (next !== -1) {
+          covered = parameterListEnd(text, headerValueEnd(text, next));
+          spans.push([matchEnd(LINE_GAP_RE, text, end), covered]);
+          continue;
+        }
+      } else if (from !== -1) {
         const quoted = openingQuote(text, from);
         if (quoted) spans.push([quoted.valueStart, quotedValueEnd(text, quoted.valueStart, quoted).end]);
         else spans.push([from, credentialEnd(text, from, text.length)]);
@@ -1180,8 +1200,8 @@ function findAuthorizationHeaders(text, replacement) {
       if (nextEquals === -1) nextEquals = text.length;
     }
     if ((AUTH_PARAMETER_SCHEMES.has(name) && nextEquals < end) || AUTH_QUOTED_PARAMETER_RE.test(rest)) {
-      spans.push([restStart, end]);
-      covered = end;
+      covered = opening ? end : parameterListEnd(text, end);
+      spans.push([restStart, covered]);
       continue;
     }
     // A quoted value of more than one word that holds a credential goes as a whole.
@@ -1709,7 +1729,7 @@ function buildView(text, reading) {
   };
 }
 
-const ENCODED_SIGN_RE = /%3[AaDd]/;
+const ENCODED_TEXT_RE = /%3[ad]|(?:bearer|basic|private)%20/i;
 
 /**
  * A view of percent-encoded text, for example an address inside another one. A character that ends an
@@ -1731,7 +1751,7 @@ function buildDecodedView(text) {
         end = index + 3;
       }
     } else if (code === 43) code = 32;
-    else if (code <= 32 || code === 38 || code === 60 || code === 62 || isQuote(code)) code = 10;
+    else if (code <= 32 || code === 38 || code === 60 || code === 62 || code === 34) code = 10;
     units[size] = code;
     starts[size] = index;
     ends[size] = end;
@@ -1803,7 +1823,7 @@ function detectionViews(text, cfg) {
     if (!view.removed) break;
     hasCodes = true;
   }
-  if (ENCODED_SIGN_RE.test(text)) add(buildDecodedView(text));
+  if (ENCODED_TEXT_RE.test(text)) add(buildDecodedView(text));
   return { views, hasCodes };
 }
 
