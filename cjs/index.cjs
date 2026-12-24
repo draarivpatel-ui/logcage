@@ -888,11 +888,13 @@ function findAuthSchemeTokens(text) {
       index += 1;
       continue;
     }
-    const tokenStart = skipBlanks(text, index + schemeLength);
-    if (tokenStart === index + schemeLength) {
+    const blankEnd = skipBlanks(text, index + schemeLength);
+    if (blankEnd === index + schemeLength) {
       index += 1;
       continue;
     }
+    const opening = openingQuote(text, blankEnd);
+    const tokenStart = opening ? opening.valueStart : blankEnd;
     let cursor = tokenStart;
     while (cursor < text.length && isBearerTokenChar(text.charCodeAt(cursor))) cursor += 1;
     const token = text.slice(tokenStart, cursor);
@@ -909,6 +911,8 @@ function findAuthSchemeTokens(text) {
 const AUTH_HEADER_RE = /(?<![A-Za-z0-9])authorization(?:\\*["'])?\]?[ \t]*(?:=>|:=|[:=])[ \t]*([[(]?(?:[bu]{1,2}(?=\\*["']))?)/gi;
 const AUTH_SCHEME_RE = /^([A-Za-z][A-Za-z0-9-]*)[ \t]+/;
 const AUTH_CREDENTIAL_RE = /[^\s"',;\\]+/y;
+// A name with a value behind it: id: x or id = x.
+const AUTH_NAME_RE = /[A-Za-z]{1,24}(?:[_-][A-Za-z]{1,24}){0,4}(?:[ \t]*[:=])+(?=[ \t]*[^\s,;:=])/y;
 const AUTH_QUOTED_PARAMETER_RE = /^[A-Za-z0-9_-]+[ \t]*=[ \t]*\\*["']/;
 const AUTH_TOKEN_SCHEMES = new Set([
   'token', 'apikey', 'api-key', 'key', 'jwt', 'dpop', 'negotiate', 'ntlm', 'hmac', 'bot',
@@ -939,9 +943,10 @@ function headerValueEnd(text, start) {
   return index;
 }
 
+const CLOSING_BRACKET = Object.freeze({ '[': 93, '(': 41 });
+
 // Words that are no credential although they hold a symbol: role-based, or a name in program code.
 const TWO_WORDS_RE = /^[A-Z]?[a-z]+-[A-Z]?[a-z]+$/;
-const LABEL_RE = /^[A-Za-z]+(?:[_-][A-Za-z]+)*:$/;
 const CODE_NAME_RE = /^[A-Za-z_]+(?:\??\.[A-Za-z_]+)+$/;
 const CODE_WORD_RE = /(?:^|\.)(?:req|request|res|response|headers?|config|options|env|ctx|context|event|process|this|self)(?:\??\.|$)/;
 
@@ -1020,10 +1025,35 @@ function findAuthorizationHeaders(text, replacement) {
   // The last masked word. It can hold more header names.
   let maskedFrom = 0;
   let maskedTo = -1;
+  // An opening bracket in front of the header value, and its place.
+  let bracket = '';
+  let bracketAt = -1;
+  const mask = (from, to) => {
+    maskedFrom = from;
+    maskedTo = to;
+    const isClosed = to - 1 > from && text.charCodeAt(to - 1) === CLOSING_BRACKET[bracket];
+    // [x] goes as a whole, because the mask itself can have brackets.
+    if (isClosed && bracket === '[' && from === bracketAt + 1) spans.push([bracketAt, to]);
+    else spans.push([from, isClosed ? to - 1 : to]);
+  };
   const take = (index, end, isKnownScheme) => {
     if (!isKnownScheme && index >= walkedFrom && index <= walkedTo) return walkedResult;
     let start = index;
-    const finish = (result) => {
+    let isKnown = isKnownScheme;
+    let isFound = false;
+    // A name in the row that is masked if no credential follows: one that looks like a credential, or the first.
+    let nameStart = -1;
+    let nameEnd = -1;
+    let isNameCredential = false;
+    let lookedAt = -1;
+    const finish = (isCredential) => {
+      if (!isCredential && nameStart !== -1) {
+        if (isKnown || isNameCredential) {
+          mask(nameStart, nameEnd);
+          isFound = true;
+        }
+      }
+      const result = isCredential || isFound;
       if (!isKnownScheme) {
         walkedFrom = index;
         walkedTo = start;
@@ -1034,6 +1064,20 @@ function findAuthorizationHeaders(text, replacement) {
     let stop = -1;
     while (!isMasked(text, start, end, replacement)) {
       if (start >= maskedFrom && start < maskedTo) return finish(true);
+      const opening = openingQuote(text, start);
+      if (opening && opening.valueStart < end) {
+        const from = opening.valueStart;
+        const to = Math.min(quotedValueEnd(text, from, opening).end, end);
+        const wordEnd = credentialEnd(text, from, to);
+        // A quote that ends the text around the header is followed by a sign: {"m":"Authorization: Token "}
+        const isCredential = isKnown ? wordEnd !== -1 && /[A-Za-z0-9]/.test(text.slice(from, wordEnd)) : hasCredential(text, from, to);
+        if (isCredential) {
+          spans.push([from, to]);
+          maskedFrom = from;
+          maskedTo = to;
+        }
+        return finish(isCredential);
+      }
       // The end of a word is looked up once, however many signs and names it holds.
       if (start >= stop) stop = credentialEnd(text, start, end);
       if (stop === -1) return finish(false);
@@ -1042,14 +1086,28 @@ function findAuthorizationHeaders(text, replacement) {
         start += text.charCodeAt(start + 1) === 62 ? 2 : 1;
       } else if (key !== null && key.end < stop && isAssignment(text.charCodeAt(key.end))) {
         start = key.end;
-      } else if (!isKnownScheme && stop - start <= 24 && LABEL_RE.test(text.slice(start, stop))) {
-        start = stop;
+      } else if (matchEnd(AUTH_NAME_RE, text, start) !== -1 && AUTH_NAME_RE.lastIndex < end) {
+        const next = AUTH_NAME_RE.lastIndex;
+        if (lookedAt !== stop && !isNameCredential) {
+          lookedAt = stop;
+          isNameCredential = looksLikeCredential(text, start, stop);
+          if (nameStart === -1 || isNameCredential) {
+            nameStart = start;
+            nameEnd = stop;
+          }
+        }
+        start = next;
       } else {
-        if (!isKnownScheme && !looksLikeCredential(text, start, stop)) return finish(false);
-        spans.push([start, stop]);
-        maskedFrom = start;
-        maskedTo = stop;
-        return finish(true);
+        const isCredential = looksLikeCredential(text, start, stop);
+        if (!isKnown && !isCredential) return finish(false);
+        mask(start, stop);
+        isFound = true;
+        if (isCredential) nameStart = -1;
+        // In x: y the first word can be a name that is unclear, so look at the second one too.
+        const next = isAssignment(text.charCodeAt(stop - 1)) ? stop : skipBlanks(text, stop);
+        if (next >= end || (next !== stop && !isAssignment(text.charCodeAt(next)))) return finish(isCredential);
+        isKnown = false;
+        start = next;
       }
       if (start >= stop) start = skipBlanks(text, start);
     }
@@ -1058,7 +1116,9 @@ function findAuthorizationHeaders(text, replacement) {
   for (const match of text.matchAll(AUTH_HEADER_RE)) {
     if (match.index < covered) continue;
     let start = match.index + match[0].length;
-    if (text.startsWith(replacement, start - match[1].length)) start -= match[1].length;
+    bracketAt = start - match[1].length;
+    bracket = text[bracketAt] in CLOSING_BRACKET ? text[bracketAt] : '';
+    if (text.startsWith(replacement, bracketAt)) start = bracketAt;
     const opening = openingQuote(text, start);
     if (opening) start = opening.valueStart;
     if (!opening && start >= lineEnd) lineEnd = headerValueEnd(text, start);
@@ -1074,7 +1134,11 @@ function findAuthorizationHeaders(text, replacement) {
       spans.push([restStart, end]);
       continue;
     }
-    if (name === 'bearer' || name === 'basic') continue;
+    if (name === 'bearer' || name === 'basic') {
+      // findAuthSchemeTokens knows the plain and the quoted form.
+      if (!isBearerTokenChar(text.charCodeAt(restStart)) && !openingQuote(text, restStart)) take(restStart, end, false);
+      continue;
+    }
     // Digest and similar schemes carry a list of parameters up to the end of the value.
     if (AUTH_PARAMETER_SCHEMES.has(name) && nextEquals < restStart) {
       nextEquals = text.indexOf('=', restStart);

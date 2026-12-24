@@ -130,7 +130,7 @@ for (const [label, module] of MODULES) {
     assert.equal(module.redactSecrets('authorization: Kq7mXw2p-token = ' + V), 'authorization: ' + R + ' = ' + R);
     const several = [
       ['authorization: failed; proxy-authorization: ' + LONG, 'authorization: failed; proxy-authorization: ' + R],
-      ['authorization: ' + V + ' authorization=' + LONG + ' x', 'authorization: ' + R + ' ' + R + ' x'],
+      ['authorization: ' + V + ' authorization=' + LONG + ' x', 'authorization: ' + R + ' authorization=' + R + ' x'],
       ['authorization: id/authorization = ' + V, 'authorization: ' + R + ' = ' + R],
       ['authorization: digest, proxy-authorization: Digest realm=a, response=' + V, 'authorization: digest, proxy-authorization: Digest ' + R],
       ['"authorization":"authorization":"' + V + '"', '"authorization":"' + R + '":"' + R + '"'],

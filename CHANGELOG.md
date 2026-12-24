@@ -2,6 +2,19 @@
 
 This project follows [Semantic Versioning](https://semver.org/). Versions before 1.0.2 are described in the commit history.
 
+## Unreleased
+
+### Security
+
+In these cases a secret could stay readable. Look again at logs that hold one of them, and replace the secret:
+
+- An `Authorization` header with the credential in quotes behind the scheme, for example `Authorization: Token "..."`, or in brackets behind `Bearer`.
+- An `Authorization` header with a name in front of the credential, for example `Authorization: Token user: ...`. The name was masked instead.
+
+### Changed
+
+- `Authorization: [...]` gives `Authorization: [REDACTED]`, without a doubled bracket. Round brackets around a value stay in pairs.
+
 ## 1.0.2 - 2026-12-24
 
 ### Security

@@ -11,7 +11,8 @@ for (const [name, unit, first = ''] of [
   ['key names in a header', 'token=', 'authorization: Token '], ['masks in a header', ':[REDACTED]x ', 'authorization: '],
   ['headers in one line', 'authorization: digest '], ['headers without a value', 'authorization: '],
   ['headers in one word', 'authorization='], ['key names without a value', 'token: '], ['quoted headers in one line', 'authorization="x" '],
-  ['quoted key names', 'password\\":\\"token":']
+  ['quoted key names', 'password\\":\\"token":'], ['names in a header', 'a=', 'authorization: Token '], ['names in a row', 'a1b2c3d4: ', 'authorization: Token '],
+  ['quoted credentials in a header', 'authorization: Token \'a" '], ['headers with names', 'authorization: ab = '], ['open brackets in a header', 'authorization: [']
 ]) {
   test('1 MB of ' + name + ' is read in linear time and hides no secret', () => {
     const input = first + unit.repeat(Math.ceil(SIZE / unit.length)).slice(0, SIZE) + ' ' + TOKEN;
