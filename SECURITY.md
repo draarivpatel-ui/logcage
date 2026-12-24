@@ -65,4 +65,4 @@ The following are generally out of scope:
 
 ## Disclosure history
 
-No published advisories yet. Fixed versions will be listed here with their advisory links.
+- 1.0.2 fixes secrets that stayed readable in coloured or escaped log text, in 1.0.1 and earlier: [GHSA-w2vh-qg5x-p34h](https://github.com/draarivpatel-ui/logcage/security/advisories/GHSA-w2vh-qg5x-p34h).
