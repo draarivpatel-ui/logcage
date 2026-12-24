@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -183,4 +184,25 @@ test('pull request template requires exact test count and packaging checks', () 
   assert.match(pr, /exact test count/);
   assert.match(pr, /npm pack --dry-run/);
   assert.match(pr, /build-cjs\.mjs --check/);
+});
+
+test('npm tarball holds the public files and nothing else', () => {
+  // A dry run writes no tarball. A shell is needed on Windows, where npm is a .cmd file.
+  const output = JSON.parse(execSync('npm pack --dry-run --json --ignore-scripts --offline', {
+    cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore']
+  }));
+  // npm 12 keys the report by package name; older versions print an array.
+  const [report] = Array.isArray(output) ? output : Object.values(output);
+  assert.deepEqual(report.files.map((file) => file.path).sort(), [
+    'CHANGELOG.md',
+    'CONTRIBUTING.md',
+    'GOOD_FIRST_ISSUES.md',
+    'LICENSE',
+    'README.md',
+    'SECURITY.md',
+    'cjs/index.cjs',
+    'package.json',
+    'src/index.mjs',
+    'types/index.d.ts'
+  ]);
 });
