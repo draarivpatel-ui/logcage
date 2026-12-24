@@ -1567,6 +1567,40 @@ function buildView(text, reading) {
   };
 }
 
+const ENCODED_TEXT_RE = /%3[ad]|%20/i;
+// Without one of these there is no secret that only the decoded text shows.
+const NAMED_TEXT_RE = /%40|token|secret|passw|pwd|key|session|ssn|card|cookie|authorization|bearer|basic/i;
+
+/**
+ * A view of percent-encoded text, for example an address inside another one. A character that ends an
+ * encoded value is shown as a line break, so a match cannot go on into the text around it.
+ */
+function buildDecodedView(text) {
+  const units = new Uint16Array(text.length);
+  const starts = new Int32Array(text.length);
+  const ends = new Int32Array(text.length);
+  let size = 0;
+  let index = 0;
+  while (index < text.length) {
+    let code = text.charCodeAt(index);
+    let end = index + 1;
+    if (code === 37 && isAsciiHexDigit(text.charCodeAt(index + 1)) && isAsciiHexDigit(text.charCodeAt(index + 2))) {
+      const byte = parseInt(text.slice(index + 1, index + 3), 16);
+      if (byte < 0x7f && (byte >= 0x20 || isLineBreakOrTab(byte))) {
+        code = byte;
+        end = index + 3;
+      }
+    } else if (code === 43) code = 32;
+    else if (code <= 32 || code === 38 || code === 60 || code === 62 || code === 34 || code === 92) code = 10;
+    units[size] = code;
+    starts[size] = index;
+    ends[size] = end;
+    size += 1;
+    index = end;
+  }
+  return { text: fromCodeUnits(units.subarray(0, size)), starts: starts.subarray(0, size), ends: ends.subarray(0, size) };
+}
+
 /**
  * A removed code, or a written line break, can also end a word: \npassword=...
  * There the view gets a space, where a secret starts right after it. A match
@@ -1680,6 +1714,264 @@ function replaceSpans(doc, spans, replacement) {
   doc.text = output;
 }
 
+/*
+ * Added detectors.
+ *
+ * They read the same text as the detectors above and only add places to them. No detector above
+ * depends on them, so they cannot make a value readable that was masked without them.
+ */
+
+const ADDED_HINT_RE = /authorization|bearer|basic|passw|pwd|secret|token|key|ssn|session|card|cookie|glpat-|dop_v1_|:AA/i;
+const NAME_START = '(?:(?<![A-Za-z0-9])|(?<=\\\\[nrt]))';
+const STRING_PREFIX = '(?:[bBuUrRfF]{1,2}(?=\\\\*["\']))?';
+const SECRET_NAME = '(?:(?:aws[_-]?)?secret[_-]?access[_-]?key|(?:access|refresh|csrf|xsrf)[_-]?token|client[_-]?secret|session[_-]?(?:id|key)|' +
+  '(?:private|access|encryption|api)[_-]?key|credit[_-]?card|pass[_-]?word|passwd|pwd|secret|token|ssn)';
+// A name, also as the end of a longer one (DB_PASSWORD), its sign, and at most one line break behind the sign.
+const NAMED_VALUE_RE = new RegExp(
+  NAME_START + SECRET_NAME + '(\\\\*["\'])?(\\])?[ \\t]*(=>|:=|:(?!:)|=(?!=))[ \\t]*((?:\\r\\n?|\\n|(?:\\\\+[rnt])+)[ \\t]*)?' +
+  '([[(][ \\t]*(?=(?:[bBuUrRfF]{1,2})?\\\\*["\']))?' + STRING_PREFIX, 'gi'
+);
+const NEXT_ITEM_RE = new RegExp('[ \\t]*,[ \\t]*' + STRING_PREFIX + '(?=\\\\*["\'])', 'y');
+// A closing bracket ends a value only where the text around it goes on: connect(pwd=x)
+const UNQUOTED_VALUE_RE = /(?:[^\x00-\x20,;&"')\]}>]+|[)\]}>]+(?![\x00-\x20,;&"'.:$`|\\([{<)\]}>]|(?<=\})@|$))+/y;
+const NAME_AS_VALUE_RE = new RegExp('^(?:[A-Za-z0-9_-]*[_-])?' + SECRET_NAME + '$', 'i');
+// What follows a quote that ends the text around a name: {"prompt":"PWD:","ok":true}
+const BEHIND_CLOSING_QUOTE_RE = /[ \t]*(?:[,;:}\])\r\n]|\\+[nr"']|$)/y;
+const NO_SECRET_RE = /^(?:true|false|null|none|nil|undefined|yes|no|str|string|bytes|int|number|bool|boolean|any|-?\d{1,2}|<[A-Za-z ._-]*>?|\$[({].*|[A-Za-z_][A-Za-z_.]*\(\))$/i;
+const CALL_RE = /^[A-Za-z_][\w.]*\(/;
+const CLOSING_BRACKETS = { '[': ']', '(': ')', '{': '}' };
+const JSON_NUMBER_RE = /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i;
+const FOLDER_RE = /[\\/~]|[A-Za-z]:[\\/]/y;
+
+/** The places where a value in this kind of quote can end, and how many backslashes stand in front of each. */
+function quoteStops(text, quote) {
+  const places = [];
+  const runs = [];
+  let run = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code === 92) {
+      run += 1;
+      continue;
+    }
+    const isLineBreak = code === 10 || code === 13;
+    // A backslash takes the character behind it along, also a line break.
+    if (code === quote || (isLineBreak && run % 2 === 0)) {
+      places.push(index);
+      runs.push(isLineBreak ? -1 : run);
+    }
+    run = 0;
+  }
+  return { places, runs };
+}
+
+/** The same end as quotedValueEnd finds. Added values can overlap, so the text is read once for all of them. */
+function stopOfValue(text, { quote, level, valueStart }, stops) {
+  stops[quote] ??= quoteStops(text, quote);
+  const { places, runs } = stops[quote];
+  let low = 0;
+  let high = places.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (places[middle] < valueStart) low = middle + 1;
+    else high = middle;
+  }
+  for (; low < places.length; low += 1) {
+    const run = runs[low];
+    if (run === -1) return places[low];
+    if (run < level) return places[low] - run;
+    if (run % (2 * (level + 1)) === level) return places[low] - level;
+  }
+  return text.length;
+}
+
+/** The end of a quoted value, or -1 if the quote ends the text around it. */
+function addedQuotedEnd(text, opening, stops) {
+  if (matchEnd(BEHIND_CLOSING_QUOTE_RE, text, opening.valueStart) !== -1) return -1;
+  const end = stopOfValue(text, opening, stops);
+  if (opening.quote !== 39) return end;
+  // A single quote in a JSON string does not go on into the next string.
+  const value = text.slice(opening.valueStart, end);
+  for (let index = value.indexOf('"'); index !== -1; index = value.indexOf('"', index + 1)) {
+    const at = opening.valueStart + index;
+    if (text.charCodeAt(at - 1) !== 92 && matchEnd(BEHIND_CLOSING_QUOTE_RE, text, at + 1) !== -1) return at;
+  }
+  return end;
+}
+
+/** Says if an unquoted value is a list, an object, a variable, a yes or no, or another name. */
+function isNoSecret(text, start, end, quotedName) {
+  const value = text.slice(start, Math.min(end, start + 256));
+  if (NO_SECRET_RE.test(value) || !/[^[\](){}<>\\|.*?+:=-]/.test(value)) return true;
+  if (quotedName && JSON_NUMBER_RE.test(value)) return true;
+  const next = text.charCodeAt(skipBlanks(text, end));
+  const isName = /[:=]$/.test(value) ? isQuote(next) || next === 92 || NAME_AS_VALUE_RE.test(value.slice(0, -1)) : isAssignment(next) && NAME_AS_VALUE_RE.test(value);
+  if (isName) return true;
+  const closing = CLOSING_BRACKETS[value[0]];
+  return closing !== undefined && text[end] !== closing && !value.includes(closing) && !looksLikeCredential(text, start + 1, end);
+}
+
+function addNamedValues(text, replacement, hits, stops) {
+  let covered = 0;
+  for (const match of text.matchAll(NAMED_VALUE_RE)) {
+    const [whole, nameQuote, bracket, sign, lineBreak, list] = match;
+    let start = match.index + whole.length;
+    if (start < covered) continue;
+    let opening = openingQuote(text, start);
+    const isFolder = /^.?pwd/i.test(whole) && matchEnd(FOLDER_RE, text, opening ? opening.valueStart : start) !== -1;
+    if (isFolder || text.startsWith(replacement, start)) continue;
+    if (opening) {
+      while (opening) {
+        const end = addedQuotedEnd(text, opening, stops);
+        const behind = end === -1 ? -1 : skipBackslashes(text, end) + 1;
+        // The next line can hold a name of its own: "name": "x"
+        if (end <= opening.valueStart || (lineBreak && isAssignment(text.charCodeAt(skipBlanks(text, behind))))) break;
+        hits.push([opening.valueStart, end]);
+        const next = list ? matchEnd(NEXT_ITEM_RE, text, behind) : -1;
+        opening = next === -1 ? null : openingQuote(text, next);
+      }
+      continue;
+    }
+    if (lineBreak) continue;
+    let end = matchEnd(UNQUOTED_VALUE_RE, text, start);
+    if (end === -1) continue;
+    covered = end;
+    while (end > start && text.charCodeAt(end - 1) === 92) end -= 1;
+    if (end === start || isNoSecret(text, start, end, nameQuote === '"' || nameQuote === '\\"')) continue;
+    // In code, a call stands behind an equals sign with blanks: a_token = next(x)
+    if (sign === '=' && /[ \t]=[ \t]+$/.test(whole) && CALL_RE.test(text.slice(start, end + 1))) continue;
+    // In code, => and := stand in front of all kinds of things.
+    if (sign.length === 2 && !nameQuote && !bracket && (text.slice(start, end).includes('(') || !looksLikeCredential(text, start, end))) continue;
+    if (text[end] !== undefined && text[end] === CLOSING_BRACKETS[text[start]]) end += 1;
+    hits.push([start, end]);
+  }
+}
+
+// A line break inside a header. The next line then starts with a blank.
+const FOLD = '(?:\\r\\n?|\\n|(?:\\\\+[rn])+)[ \\t]+';
+const ADDED_HEADER_RE = new RegExp('(?<![A-Za-z0-9])authorization(?:\\\\*["\'])?\\]?[ \\t]*(?:=>|:=|[:=])[ \\t]*(' + FOLD + ')?(?:[bu]{1,2}(?=\\\\*["\']))?', 'gi');
+const ADDED_SCHEME_RE = new RegExp('([A-Za-z][A-Za-z0-9-]*)(?:(' + FOLD + ')|[ \\t]+)', 'y');
+const FOLDED_PARAMETER_RE = new RegExp(FOLD + '[A-Za-z][\\w-]{0,64}[ \\t]*=', 'y');
+const BRACKETED_VALUE_RE = /\[[^\s"',;\\[\]]+\]|\([^\s"',;\\()]+\)/y;
+// A name with a value behind it: id: x, id = x or id=x.
+const HEADER_FIELD_RE = /[A-Za-z][A-Za-z0-9]{0,23}(?:[_-][A-Za-z0-9]{1,24}){0,4}(?:[ \t]*:[ \t]*|[ \t]+=[ \t]*|=)(?![:=\s])/y;
+const DATE_OR_NUMBER_RE = /^[\d.:/+TZ-]+$/;
+
+/** Parameters can go on in the next line, which then starts with a blank. */
+function parameterListEnd(text, lineEnd) {
+  let end = lineEnd;
+  for (;;) {
+    let last = end - 1;
+    while (text.charCodeAt(last) === 32 || text.charCodeAt(last) === 9) last -= 1;
+    const next = text.charCodeAt(last) === 44 ? matchEnd(FOLDED_PARAMETER_RE, text, end) : -1;
+    if (next === -1) return end;
+    end = headerValueEnd(text, next);
+  }
+}
+
+function addHeaderValues(text, replacement, hits, stops) {
+  let covered = 0;
+  let lineEnd = -1;
+  for (const match of text.matchAll(ADDED_HEADER_RE)) {
+    let start = match.index + match[0].length;
+    if (start < covered || text.startsWith(replacement, start)) continue;
+    const bracketEnd = matchEnd(BRACKETED_VALUE_RE, text, start);
+    if (bracketEnd !== -1 && !match[1] && looksLikeCredential(text, start + 1, bracketEnd - 1)) {
+      hits.push([start, bracketEnd]);
+      continue;
+    }
+    const outer = openingQuote(text, start);
+    if (outer) start = outer.valueStart;
+    else if (start >= lineEnd) lineEnd = headerValueEnd(text, start);
+    let end = outer ? stopOfValue(text, outer, stops) : lineEnd;
+    ADDED_SCHEME_RE.lastIndex = start;
+    const scheme = ADDED_SCHEME_RE.exec(text);
+    const name = scheme ? scheme[1].toLowerCase() : '';
+    const isPlainScheme = name === 'bearer' || name === 'basic';
+    const isKnown = isPlainScheme || AUTH_TOKEN_SCHEMES.has(name) || AUTH_PARAMETER_SCHEMES.has(name);
+    const isFolded = Boolean(match[1] || (scheme && scheme[2]));
+    if (isFolded && !isKnown) continue;
+    let cursor = scheme ? ADDED_SCHEME_RE.lastIndex : start;
+    if (cursor > end) {
+      if (outer) continue;
+      end = headerValueEnd(text, cursor);
+    }
+    if (text.startsWith(replacement, cursor)) continue;
+    if (AUTH_PARAMETER_SCHEMES.has(name)) {
+      if (outer) continue;
+      const listEnd = parameterListEnd(text, end);
+      if (listEnd > end || (isFolded && text.slice(cursor, end).includes('='))) {
+        hits.push([cursor, listEnd]);
+        covered = listEnd;
+      }
+      continue;
+    }
+    let hasField = false;
+    for (let count = 0; count < 3 && !isPlainScheme; count += 1) {
+      const next = matchEnd(HEADER_FIELD_RE, text, cursor);
+      if (next === -1 || next >= end) break;
+      hasField = true;
+      cursor = next;
+    }
+    const opening = isPlainScheme ? null : openingQuote(text, cursor);
+    if (opening && opening.valueStart < end) {
+      const stop = Math.min(addedQuotedEnd(text, opening, stops), end);
+      const isValue = stop > opening.valueStart && !/\s/.test(text[opening.valueStart]) && !text.startsWith(replacement, opening.valueStart);
+      if (isValue && (isKnown || hasCredential(text, opening.valueStart, stop))) hits.push([opening.valueStart, stop]);
+      continue;
+    }
+    if (!hasField && !isFolded) continue;
+    const stop = credentialEnd(text, cursor, end);
+    if (stop !== -1 && looksLikeCredential(text, cursor, stop) && !DATE_OR_NUMBER_RE.test(text.slice(cursor, Math.min(stop, cursor + 64)))) {
+      hits.push([cursor, stop]);
+      covered = stop;
+    }
+  }
+}
+
+const PLAIN_SCHEME_RE = /(?<![A-Za-z0-9_])(?:bearer|basic)[ \t]+/gi;
+// Some servers use other signs too, for example 12|abc. They count between two parts of the token.
+const LONG_TOKEN_RE = /[A-Za-z0-9._~+/=-]+(?:[!#$%()*:<>?@[\]^`{|}]+(?!(?:bearer|basic)[ \t])[._~+/=-]*[A-Za-z0-9][A-Za-z0-9._~+/=-]*)*/iy;
+
+function addPlainSchemeTokens(text, replacement, hits, stops) {
+  for (const match of text.matchAll(PLAIN_SCHEME_RE)) {
+    const start = match.index + match[0].length;
+    const inHeader = hasAuthorizationHeaderContext(text, match.index);
+    const opening = openingQuote(text, start);
+    const from = opening ? opening.valueStart : start;
+    const to = matchEnd(LONG_TOKEN_RE, text, from);
+    if (to === -1) {
+      if (!inHeader || opening || !'[(<{'.includes(text.charAt(start)) || text.startsWith(replacement, start)) continue;
+      const stop = credentialEnd(text, start, text.length);
+      if (stop > start + 1 && looksLikeCredential(text, start + 1, stop) && !/^<[A-Za-z ._-]*>?$/.test(text.slice(start, stop))) hits.push([start, stop]);
+      continue;
+    }
+    const token = text.slice(from, to);
+    if (!inHeader && !(looksLikeTokenShape(token) && (opening ? !/[^A-Za-z0-9._~+/=|-]/.test(token) : /^\d+\|/.test(token)))) continue;
+    const end = opening ? addedQuotedEnd(text, opening, stops) : to;
+    if (end > from) hits.push([from, end]);
+  }
+}
+
+const COOKIE_PAIR_RE = /(["'])(?:set-)?cookie\1[ \t]*=>[ \t]*(?=["'])/gi;
+const ADDED_TOKEN_RE = new RegExp(NAME_START + '(?<!_)(?:glpat-[A-Za-z0-9_-]{20,}|dop_v1_[a-f0-9]{64}|\\d{8,10}:AA[A-Za-z0-9_-]{33})(?![A-Za-z0-9_-])', 'g');
+
+function findAddedValues(text, replacement) {
+  const hits = [];
+  if (!ADDED_HINT_RE.test(text)) return hits;
+  const stops = {};
+  addNamedValues(text, replacement, hits, stops);
+  if (/authorization/i.test(text)) addHeaderValues(text, replacement, hits, stops);
+  addPlainSchemeTokens(text, replacement, hits, stops);
+  for (const match of text.matchAll(COOKIE_PAIR_RE)) {
+    const opening = openingQuote(text, match.index + match[0].length);
+    const end = addedQuotedEnd(text, opening, stops);
+    if (end > opening.valueStart) hits.push([opening.valueStart, end]);
+  }
+  for (const match of text.matchAll(ADDED_TOKEN_RE)) hits.push([match.index, match.index + match[0].length]);
+  return hits;
+}
+
 /**
  * Matches that must not depend on runDetectors. There a mask can cover a key name, and the next
  * detector then no longer finds the value behind it. Here every detector reads the same text.
@@ -1733,6 +2025,12 @@ function visibleSecrets(cfg) {
   return secrets;
 }
 
+function findAll(text, part) {
+  const hits = [];
+  for (let index = text.indexOf(part); index !== -1; index = text.indexOf(part, index + part.length)) hits.push([index, index + part.length]);
+  return hits;
+}
+
 /** The places of the terminal codes that canonicalizeLine removes. */
 function terminalCodes(text) {
   const codes = [];
@@ -1749,41 +2047,49 @@ function terminalCodes(text) {
 }
 
 /**
- * With withoutCodes set, terminal codes are removed as well. They are found in the original text, so a
- * replacement cannot turn a rest of a code into another one, or bring back text that a code hides.
+ * The places to mask, in order and apart from each other. The detectors of the first group stand for
+ * themselves. The added ones can only make the second list longer, never the first one shorter.
  */
-function redactSecretsCore(text, cfg, withoutCodes = false) {
-  const codes = withoutCodes ? terminalCodes(text) : [];
+function findPlaces(text, cfg, withAdded) {
+  const { replacement } = cfg;
   const { views, hasCodes } = detectionViews(text, cfg);
   const extraSecrets = visibleSecrets(cfg);
   const doc = { text, length: text.length, starts: null, ends: null, hits: [] };
+  // A detector can replace a part of a short caller secret, so note where they all are first.
   // If the text holds codes, only the views count here, so no code is part of a header value.
-  const named = hasCodes ? [] : findNamedValues(text, cfg.replacement);
-  if (views.length > 0 || extraSecrets.length > 0 || named.length > 0) {
-    doc.starts = new Int32Array(text.length);
-    doc.ends = new Int32Array(text.length);
+  const found = findExtraSecrets(text, extraSecrets, 1).concat(hasCodes ? [] : findNamedValues(text, replacement));
+  // A mask from an earlier pass stays whole.
+  const added = withAdded ? findAll(text, replacement).concat(hasCodes ? [] : findAddedValues(text, replacement)) : [];
+  runDetectors(doc, extraSecrets, cfg);
+  if (doc.text !== text || extraSecrets.length > 0) {
+    // Something was found, so do it again and note where.
+    Object.assign(doc, { text, starts: new Int32Array(text.length), ends: new Int32Array(text.length) });
     for (let i = 0; i < text.length; i += 1) {
       doc.starts[i] = i;
       doc.ends[i] = i + 1;
     }
+    runDetectors(doc, extraSecrets, cfg);
   }
-  // A detector can replace a part of a short caller secret, so note where they all are first.
-  const found = findExtraSecrets(text, extraSecrets, 1).concat(named);
-  runDetectors(doc, extraSecrets, cfg);
-  for (const view of views) {
+  const search = (view, foundHere, addedHere) => {
     const viewDoc = { text: view.text, length: text.length, starts: view.starts, ends: view.ends, hits: [] };
-    const exact = findExtraSecrets(view.text, extraSecrets, 1).concat(findNamedValues(view.text, cfg.replacement))
-      .map(([start, end]) => originalSpan(viewDoc, start, end));
+    const toOriginal = ([start, end]) => originalSpan(viewDoc, start, end);
+    const note = (hits, target) => {
+      for (const hit of hits) if (hit[1] > hit[0]) target.push(hit);
+    };
+    if (withAdded) note(findAddedValues(view.text, replacement).map(toOriginal), addedHere);
+    note(findExtraSecrets(view.text, extraSecrets, 1).concat(findNamedValues(view.text, replacement)).map(toOriginal), foundHere);
     runDetectors(viewDoc, extraSecrets, cfg);
-    for (const hit of [exact, viewDoc.hits].flat()) if (hit[1] > hit[0]) found.push(hit);
-  }
-  if (found.length === 0 && codes.length === 0) return doc.text;
+    note(viewDoc.hits, foundHere);
+  };
+  for (const view of views) search(view, found, added);
+  if (withAdded && ENCODED_TEXT_RE.test(text) && NAMED_TEXT_RE.test(text)) search(buildDecodedView(text), added, added);
+  const first = mergeHits(doc.hits.concat(found));
+  return { first, all: added.length === 0 ? first : mergeHits(first.concat(added)) };
+}
 
-  const known = mergeHits(doc.hits);
-  const merged = mergeHits(known.concat(found));
-  if (codes.length === 0 && merged.length === known.length && merged.every((hit, i) => hit[0] === known[i][0] && hit[1] === known[i][1])) return doc.text;
-
-  const chunks = [];
+/** The text with its places masked and its codes removed, in pieces: what is shown, and from where to where it stands for the text. */
+function maskedPieces(text, places, codes, replacement) {
+  const pieces = [];
   let index = 0;
   let next = 0;
   // Copy up to end without codes. Says whether anything was there.
@@ -1795,19 +2101,70 @@ function redactSecretsCore(text, cfg, withoutCodes = false) {
       const stop = Math.min(end, next < codes.length ? codes[next][inCode ? 1 : 0] : end);
       if (!inCode) {
         seen = true;
-        if (keep) chunks.push(text.slice(index, stop));
+        if (keep) pieces.push([text.slice(index, stop), index, stop]);
       }
       index = stop;
     }
     return seen;
   };
-  for (const [start, end] of merged) {
+  for (const [start, end] of places) {
     copy(start, true);
     const hidden = start === end && next < codes.length && codes[next][0] < start && start < codes[next][1];
-    if (copy(end, false) || (start === end && !hidden)) chunks.push(cfg.replacement);
+    if (copy(end, false) || (start === end && !hidden)) pieces.push([replacement, start, end]);
   }
   copy(text.length, true);
-  return chunks.join('');
+  return pieces;
+}
+
+/**
+ * A record is read a second time after canonicalizeLine, when a line break is written out as text. An added
+ * mask must not hide a name that the detectors need then, so what they find is looked up here.
+ */
+function secondReading(text, places, codes, cfg) {
+  const chunks = [];
+  const starts = [];
+  const ends = [];
+  for (const [shown, from, to] of maskedPieces(text, places, codes, cfg.replacement)) {
+    const isCopy = to - from === shown.length && text.startsWith(shown, from);
+    for (let i = 0; i < shown.length;) {
+      const width = isHighSurrogate(shown.charCodeAt(i)) && isLowSurrogate(shown.charCodeAt(i + 1)) ? 2 : 1;
+      const written = isCopy ? canonicalizeLine(shown.slice(i, i + width), cfg) : shown.slice(i, i + width);
+      chunks.push(written);
+      for (let j = 0; j < written.length; j += 1) {
+        starts.push(isCopy ? from + i : from);
+        ends.push(isCopy ? from + i + width : to);
+      }
+      i += width;
+    }
+  }
+  const view = { starts, ends, length: text.length };
+  return findPlaces(chunks.join(''), cfg, false).first.map(([start, end]) => originalSpan(view, start, end)).filter(([start, end]) => end > start);
+}
+
+/**
+ * With withoutCodes set, terminal codes are removed as well. They are found in the original text, so a
+ * replacement cannot turn a rest of a code into another one, or bring back text that a code hides.
+ */
+function redactOnce(text, cfg, withoutCodes) {
+  const codes = withoutCodes ? terminalCodes(text) : [];
+  const { first, all } = findPlaces(text, cfg, true);
+  const places = withoutCodes && all !== first ? mergeHits(all.concat(secondReading(text, first, codes, cfg))) : all;
+  if (places.length === 0 && codes.length === 0) return text;
+  return maskedPieces(text, places, codes, cfg.replacement).map((piece) => piece[0]).join('');
+}
+
+/**
+ * With the default mask, repeats until nothing changes, so a text that was masked before stays as it is.
+ * Each pass only masks more. A mask of the caller can look like a secret itself, so it gets one pass.
+ */
+function redactSecretsCore(text, cfg) {
+  let output = redactOnce(text, cfg, false);
+  if (cfg.replacement !== DEFAULT_REPLACEMENT) return output;
+  for (let pass = 0, last = text; pass < 8 && output !== last && output.includes(cfg.replacement); pass += 1) {
+    last = output;
+    output = redactOnce(last, cfg, false);
+  }
+  return output;
 }
 
 function redactSecrets(text, options) {
@@ -1817,7 +2174,7 @@ function redactSecrets(text, options) {
 }
 
 function sanitizeAndRedactString(text, cfg) {
-  const initiallyRedacted = redactSecretsCore(text, cfg, true);
+  const initiallyRedacted = redactOnce(text, cfg, true);
   const canonical = canonicalizeLine(initiallyRedacted, cfg);
   const redacted = redactSecretsCore(canonical, cfg);
   return truncateCanonicalText(redacted, cfg);
@@ -1826,6 +2183,22 @@ function sanitizeAndRedactString(text, cfg) {
 /** A key name as a reader sees it, for comparing with sensitive names. */
 function visibleKeyName(key) {
   return VIEW_NEEDED_RE.test(key) ? normalizeKeyName(buildView(key, READING.WHOLE).text) : normalizeKeyName(key);
+}
+
+/** Whether the last parts of a longer name are a built-in key name, as in db_password. */
+function endsInSensitiveName(key) {
+  const parts = key.split(/[-_.]+/).map(normalizeKeyName).filter((part) => part !== '');
+  // No built-in name has more parts than the longest one has letters.
+  for (let i = Math.max(1, parts.length - 18); i < parts.length; i += 1) {
+    if (BUILTIN_SENSITIVE_KEYS.has(parts.slice(i).join(''))) return true;
+  }
+  return false;
+}
+
+/** The names a key can have: as given, as shown in the output, and as a reader sees it. */
+function isSensitiveKey(rawKey, safeKey, cfg) {
+  const visibleKey = VIEW_NEEDED_RE.test(rawKey) ? buildView(rawKey, READING.WHOLE).text : rawKey;
+  return [...new Set([rawKey, safeKey, visibleKey])].some((key) => cfg.sensitiveKeys.has(normalizeKeyName(key)) || endsInSensitiveName(key));
 }
 
 function normalizeObjectPathSegment(key) {
@@ -1988,9 +2361,7 @@ function sanitizeMapValue(value, depth, path, state, cfg) {
     const safeEntryKey = sanitizeValue(entry[0], depth + 1, path.concat('key'), state, cfg);
     let keySensitive = false;
     if (typeof entry[0] === 'string') {
-      const rawSegment = normalizeObjectPathSegment(entry[0]);
-      const safeSegment = typeof safeEntryKey === 'string' ? normalizeObjectPathSegment(safeEntryKey) : '';
-      keySensitive = cfg.sensitiveKeys.has(rawSegment) || cfg.sensitiveKeys.has(safeSegment) || cfg.sensitiveKeys.has(visibleKeyName(entry[0]));
+      keySensitive = isSensitiveKey(entry[0], typeof safeEntryKey === 'string' ? safeEntryKey : '', cfg);
     }
     output.push([
       safeEntryKey,
@@ -2033,9 +2404,8 @@ function copyEnumerableProperties(value, output, depth, path, state, cfg, skippe
     if (skippedSegments !== undefined && (skippedSegments.has(keyText) || skippedSegments.has(safeKey))) continue;
     const childPath = path.concat(safeSegment);
     const visibleSegment = visibleKeyName(keyText);
-    const sensitive = [...new Set([rawSegment, safeSegment, visibleSegment])].some((segment) => (
-      cfg.sensitiveKeys.has(segment) || pathIsRedacted(path.concat(segment), cfg)
-    ));
+    const sensitive = isSensitiveKey(keyText, safeKey, cfg) ||
+      [...new Set([rawSegment, safeSegment, visibleSegment])].some((segment) => pathIsRedacted(path.concat(segment), cfg));
     let child;
     if (sensitive) {
       child = cfg.replacement;

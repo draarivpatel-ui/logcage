@@ -14,7 +14,7 @@ Zero-dependency CWE-117 log injection, terminal escape sanitization and automati
 - **Secret masking.** Authorization tokens, cookies, URL userinfo, JWTs, PEM private key blocks, common vendor token shapes and caller-supplied secrets are replaced with `[REDACTED]`.
 - **Structured defense.** Sensitive keys are redacted, dangerous object keys are omitted, circular references are bounded, and depth, key, array and node limits are enforced.
 
-**Tests:** 883 passing with `npm test` (Node 18+).
+**Tests:** 926 passing with `npm test` (Node 18+).
 
 ## Install
 
@@ -103,13 +103,13 @@ redactSecrets('\x1b[32mpassword=\x1b[1mhunter2\x1b[0m ok');
 Built-in detectors cover:
 
 - `Authorization: Bearer ...` and `Authorization: Basic ...` header tokens. Standalone Bearer or Basic uses are redacted when they have a token-like shape; the Authorization header context is stricter and redacts every non-empty token.
-- `Authorization` and `Proxy-Authorization` headers with another scheme. All parameters of `Digest`, `OAuth`, `Hawk`, `AWS4-HMAC-SHA256` and similar schemes are redacted up to the end of the line. For `Token`, `ApiKey`, `Negotiate` and similar schemes the credential is redacted. With an unknown scheme, or without one, a value that looks like a token is redacted, and a short value without quotes can stay readable. In doubt the value is redacted, also when it is a date, a path or a name such as `insufficient_scope`. Ordinary words such as `required.` or `role-based` stay.
+- `Authorization` and `Proxy-Authorization` headers with another scheme. All parameters of `Digest`, `OAuth`, `Hawk`, `AWS4-HMAC-SHA256` and similar schemes are redacted up to the end of the line. For `Token`, `ApiKey`, `Negotiate` and similar schemes the credential is redacted, also in quotes or behind a name (`Token user: ...`). The next line counts too when it starts with a blank. With an unknown scheme, or without one, a value that looks like a token is redacted, and a short value without quotes can stay readable. In doubt the value is redacted, also when it is a date, a path or a name such as `insufficient_scope`. Ordinary words such as `required.` or `role-based` stay.
 - `Cookie:` and `Set-Cookie:` values through the end of their line, or through the closing quote in the JSON style form `"cookie":"..."`.
 - URL userinfo, so `https://user:pass@example.test/path` becomes `https://[REDACTED]@example.test/path`.
 - Three-part JSON Web Tokens with a JSON-looking `eyJ` header segment.
 - `-----BEGIN ... PRIVATE KEY-----` blocks. A complete block is replaced through its matching END marker; an unterminated block is replaced through end of input.
-- Common AWS access key id, GitHub, Stripe, Slack, OpenAI, Anthropic, npm, PyPI and Google API token shapes.
-- Common key-value forms such as `password=...`, `api_key: ...`, `accessToken=...` and JSON-style `"client_secret":"..."`, also when the JSON is itself inside a JSON string (`\"client_secret\":\"...\"`). The name must stand on its own, so `DB_PASSWORD=...` is not covered. Pass such values in `extraSecrets`.
+- Common AWS access key id, GitHub, GitLab, Stripe, Slack, OpenAI, Anthropic, npm, PyPI, Google API, DigitalOcean and Telegram bot (`123456789:AA...`) token shapes.
+- Common key-value forms such as `password=...`, `api_key: ...`, `accessToken=...` and JSON-style `"client_secret":"..."`, also when the JSON is itself inside a JSON string (`\"client_secret\":\"...\"`). The forms are also found in percent-encoded text, such as `token%3D...` in an address. A longer name that ends in one of these names behind `_` or `-` is covered too, for example `DB_PASSWORD=...` or `stripe-api-key: ...`, but also `next_page_token`. Names such as `TOKEN_COUNT` and `max_tokens` are not. Behind a longer name, `true`, `null`, numbers of one or two digits and placeholders such as `<your token>` stay.
 
 Options:
 
@@ -130,7 +130,7 @@ PII detectors are conservative:
 
 Deeply copies an untrusted structured log value into JSON-compatible data without mutating the input. Plain object outputs have a null prototype. Keys are sanitized and redacted with the same string pipeline as values. `__proto__`, `constructor` and `prototype` keys are omitted case-insensitively before output object creation.
 
-Sensitive values are redacted by key name before their value is read. Built-in normalized key names include password, passwd, secret, token, API key, authorization, cookie, Set-Cookie, private key, access token, refresh token, client secret, session id, SSN and credit card forms. Matching is case-insensitive and ignores underscores, hyphens, dots, spaces and tabs. Add names with `sensitiveKeys` and exact structural locations with `redactPaths`. Array and Set items use their position as a segment, and Map entries use `key` and `value`. An error's `stack` repeats its `message`, so name both to hide the text. These error fields follow `redactPaths`, not `sensitiveKeys`.
+Sensitive values are redacted by key name before their value is read. Built-in normalized key names include password, passwd, secret, token, API key, authorization, cookie, Set-Cookie, private key, access token, refresh token, client secret, session id, SSN and credit card forms. Matching is case-insensitive and ignores underscores, hyphens, dots, spaces and tabs. A key that ends in a built-in name behind an underscore, hyphen or dot is redacted too, for example `db_password`, but also `next_page_token` and `is_secret`. Add names with `sensitiveKeys`, which match only as a whole, and exact structural locations with `redactPaths`. Array and Set items use their position as a segment, and Map entries use `key` and `value`. An error's `stack` repeats its `message`, so name both to hide the text. These error fields follow `redactPaths`, not `sensitiveKeys`.
 
 Type handling:
 
@@ -222,8 +222,10 @@ Within the documented input and option limits:
 - Standalone `redactSecrets` does not remove ANSI sequences or line breaks. Compose it with the sanitizer or use `sanitizeLogRecord` or `formatSafeJsonLog` for log output.
 - A terminal code that is cut off in the middle can be read in more than one way. `redactSecrets` tries the likely ones. If such a rest stands inside a secret, the secret can stay readable, most often when a digit follows the rest.
 - Unicode format-control coverage is intentionally table-driven for cross-version deterministic behavior. Newly assigned Unicode format characters in future standards may require a library update.
+- A raw `#`, `?`, `/`, `<`, `>`, `\`, quote or blank in the password of an address ends the address there, so that password stays readable. Percent-encode it.
+- Percent-encoded text is decoded once. Text that was encoded twice (`%253D`) is not searched.
 - PII detectors are optional and conservative. They are not a general data-loss-prevention system.
-- Key-value secret detection expects ASCII `:` or `=` separators. Prose such as "the password is ..." is not treated as a key-value leak.
+- Key-value secret detection expects one of the signs `:`, `=`, `:=` and `=>`. A value on the next line is redacted only when it is in quotes. The value in a comparison such as `token == "..."` can stay readable. `PWD=` with a folder is not redacted. Prose such as "the password is ..." is not treated as a key-value leak.
 - Circular references are detected along the active object ancestry. A repeated non-circular object is copied again, subject to `maxNodes`.
 - Typed arrays, including Node.js Buffer values, are represented as bounded numeric arrays. They are not decoded as strings for secret detection, so do not log secret-bearing binary data outside a sensitive key.
 - Getter methods and proxies are same-process JavaScript objects and can have side effects before this library can inspect them. Use plain data for fully untrusted records.

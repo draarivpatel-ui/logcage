@@ -2,6 +2,30 @@
 
 This project follows [Semantic Versioning](https://semver.org/). Versions before 1.0.2 are described in the commit history.
 
+## 1.0.3 - 2026-12-24
+
+### Security
+
+In these cases a secret could stay readable. Look again at logs that hold one of them, and replace the secret:
+
+- An `Authorization` header with the credential in quotes behind the scheme, for example `Authorization: Token "..."`, or in brackets behind `Bearer`.
+- A `Bearer` or `Basic` token that holds a sign such as `|`, for example `Bearer 12|...` as Laravel Sanctum makes them.
+- An `Authorization` header with a name in front of the credential, for example `Authorization: Token user: ...`. Only the name was masked.
+- An `Authorization` header that goes on in the next line, when that line starts with a blank and the line before ends with the scheme: a credential behind a known scheme, and the parameters of `Digest` and similar schemes.
+- A value in quotes on the line below its key name.
+- A value in quotes behind the signs of other languages: `"password"=>"..."` (Ruby, PHP), `password := "..."` (Go), `b'password': b'...'` (Python), a list such as `"password": ["..."]`, and `"Cookie"=>"..."`. Also `[password] => ...`.
+- The key names `pwd`, `access_key`, `session_key`, `encryption_key`, `csrf_token` and `xsrf_token` in text. In records they were already covered.
+- Longer names that end in a key name, for example `DB_PASSWORD=...` and `stripe-api-key: ...`, in text and in records. The end counts, so `next_page_token` is masked and `TOKEN_COUNT` is not.
+- Text that is percent-encoded, for example an address inside another address: `?next=https%3A%2F%2Fa.test%2F%3Ftoken%3D...`.
+- GitLab (`glpat-`) and DigitalOcean (`dop_v1_`) tokens, and Telegram bot tokens of the form `123456789:AA...`.
+
+### Changed
+
+- The detectors of 1.0.2 are unchanged. The new ones run beside them and only add masks.
+- Masking a text a second time with the default mask changes nothing.
+- `Authorization: [...]` gives `Authorization: [REDACTED]`, without a doubled bracket.
+- Lines that hold a secret take two to four times as long as before, because they are read again after masking. Other lines take about as long as before.
+
 ## 1.0.2 - 2026-12-24
 
 ### Security
