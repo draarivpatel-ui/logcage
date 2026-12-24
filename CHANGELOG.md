@@ -1,0 +1,26 @@
+# Changelog
+
+This project follows [Semantic Versioning](https://semver.org/). Versions before 1.0.2 are described in the commit history.
+
+## 1.0.2 - 2026-12-24
+
+### Security
+
+Everybody who masks coloured logs or log lines that hold JSON text should upgrade. In these cases a secret, or part of one, could stay readable in the output of `redactSecrets`, `sanitizeLogRecord`, `formatSafeJsonLog` and the guard from `createLogCage`:
+
+- Terminal colour, cursor or hyperlink codes, or invisible characters, stood in front of the secret or inside it.
+- The secret came right after a line break or tab that was written out as text, such as `\n` in a JSON string, or after a percent-encoded character.
+- The secret was a quoted value in JSON that was itself inside a JSON string.
+- The secret was in an `Authorization` or `Proxy-Authorization` header with a scheme other than Bearer or Basic, for example Digest.
+- The name of a sensitive key in a record held both codes and invisible characters.
+- A custom `replacement` held a dollar sign followed by a special character.
+- Two caller secrets overlapped in the text, or a short one overlapped with another match.
+
+Look again at logs that were cleaned with an earlier version before you share them, and replace any secret that is still readable in one.
+
+### Changed
+
+- A code inside a masked secret is removed with it. Text without a secret comes out as before in both modes.
+- `Authorization` headers with an unknown scheme, or without one, are masked when the value looks like a token.
+- In a record, the lines after a `Cookie` header at the start of the text are kept. Before, they were replaced together with the cookie.
+- Masking is faster, for plain and for coloured text.

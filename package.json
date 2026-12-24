@@ -1,6 +1,6 @@
 {
   "name": "logcage",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Zero-dependency CWE-117 log injection, terminal escape sanitization and automatic secret redaction for Node.js",
   "repository": {
     "type": "git",
@@ -27,6 +27,7 @@
     "types",
     "README.md",
     "SECURITY.md",
+    "CHANGELOG.md",
     "CONTRIBUTING.md",
     "GOOD_FIRST_ISSUES.md",
     "LICENSE"
