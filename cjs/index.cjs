@@ -57,6 +57,9 @@ const GENERIC_SECRET_KEYS = Object.freeze([
   'passwd', 'apikey', 'secret', 'token', 'ssn'
 ].sort((a, b) => b.length - a.length));
 
+const GENERIC_SECRET_KEYS_BY_FIRST = Object.create(null);
+for (const key of GENERIC_SECRET_KEYS) (GENERIC_SECRET_KEYS_BY_FIRST[key.charCodeAt(0)] ??= []).push(key);
+
 class LogCageError extends Error {
   constructor(code, reason, details = {}) {
     super(reason);
@@ -652,15 +655,11 @@ function isTokenCharacter(code) {
   return isAsciiAlphaNumeric(code) || code === 95 || code === 45;
 }
 
-function replaceExactAll(text, search, replacement, percentEncoded, standalone) {
-  if (search.length === 0 || text.length === 0) return text;
-  const haystack = percentEncoded ? canonicalizePercentHexCase(text) : text;
-  let index = 0;
-  let output = '';
-  let found = false;
+function findExactAll(text, search, standalone) {
+  const matches = [];
   let from = 0;
   while (from <= text.length) {
-    const at = haystack.indexOf(search, from);
+    const at = text.indexOf(search, from);
     if (at === -1) break;
     const end = at + search.length;
     // A standalone pass leaves a match that is part of a longer token to the detectors.
@@ -668,43 +667,33 @@ function replaceExactAll(text, search, replacement, percentEncoded, standalone) 
       from = at + 1;
       continue;
     }
-    found = true;
-    output += text.slice(index, at) + replacement;
-    index = end;
+    matches.push([at, end]);
     from = end;
   }
-  if (!found) return text;
-  return output + text.slice(index);
+  return matches;
 }
 
 function secretVariants(secret) {
-  const variants = [];
-  const seen = new Set();
-  const add = (value, priority, percentEncoded) => {
-    if (value.length > 0 && !seen.has(value)) {
-      seen.add(value);
-      variants.push({ value, priority, percentEncoded });
-    }
-  };
   const base64 = base64EncodeUtf8(secret, false);
   const base64Url = base64EncodeUtf8(secret, true);
-  add(secret, 0, false);
-  add(percentEncodeUtf8(secret), 1, true);
-  add(formPercentEncodeUtf8(secret), 2, true);
-  add(base64, 3, false);
-  add(base64.replace(/=+$/u, ''), 4, false);
-  add(base64Url, 5, false);
-  add(base64Url.replace(/=+$/u, ''), 6, false);
-  return variants;
+  const plain = new Set([secret, base64, base64.replace(/=+$/u, ''), base64Url, base64Url.replace(/=+$/u, '')]);
+  const encoded = new Set([percentEncodeUtf8(secret), formPercentEncodeUtf8(secret)]);
+  return [
+    ...[...plain].map((value) => ({ value, percentEncoded: false })),
+    ...[...encoded].filter((value) => !plain.has(value)).map((value) => ({ value, percentEncoded: true }))
+  ];
 }
 
-function redactExtraSecrets(text, cfg, minLength) {
-  const patterns = [];
-  for (const secret of cfg.extraSecrets) if (secret.length >= minLength) patterns.push(...secretVariants(secret));
-  patterns.sort((a, b) => b.value.length - a.value.length || a.priority - b.priority);
-  let output = text;
-  for (const pattern of patterns) output = replaceExactAll(output, pattern.value, cfg.replacement, pattern.percentEncoded, minLength > 1);
-  return output;
+function findExtraSecrets(text, extraSecrets, minLength) {
+  const patterns = extraSecrets.filter((secret) => secret.length >= minLength).flatMap(secretVariants);
+  if (patterns.length === 0) return [];
+  const lowerHex = canonicalizePercentHexCase(text);
+  const matches = [];
+  for (const { value, percentEncoded } of patterns) {
+    for (const match of findExactAll(percentEncoded ? lowerHex : text, value, minLength > 1)) matches.push(match);
+  }
+  // Two secrets can overlap in the text. Replacing only the longer one would leave a part of the other.
+  return mergeHits(matches);
 }
 
 function isPemLabelChar(code) {
@@ -730,33 +719,20 @@ function parsePemBegin(text, index) {
   };
 }
 
-function redactPemBlocks(text, replacement) {
-  let output = '';
-  let index = 0;
-  let changed = false;
-  while (index < text.length) {
+function findPemBlocks(text) {
+  const spans = [];
+  let index = text.indexOf('-----BEGIN ');
+  while (index !== -1) {
     const begin = parsePemBegin(text, index);
-    if (!begin) {
-      output += text[index];
-      index += 1;
-      continue;
+    let next = index + 1;
+    if (begin) {
+      const endAt = text.indexOf(begin.endMarker, begin.end);
+      next = endAt === -1 ? text.length : endAt + begin.endMarker.length;
+      spans.push(index, next);
     }
-    changed = true;
-    output += replacement;
-    let cursor = begin.end;
-    let consumedEnd = false;
-    while (cursor < text.length) {
-      if (startsWithAsciiAt(text, cursor, begin.endMarker)) {
-        cursor += begin.endMarker.length;
-        consumedEnd = true;
-        break;
-      }
-      cursor += 1;
-    }
-    index = cursor;
-    if (!consumedEnd) break;
+    index = text.indexOf('-----BEGIN ', next);
   }
-  return changed ? output + text.slice(index) : text;
+  return spans;
 }
 
 function isSchemeChar(code) {
@@ -768,13 +744,11 @@ function isAuthorityTerminator(code) {
     code === 34 || code === 39 || code === 60 || code === 62 || code === 92;
 }
 
-function redactUrlCredentials(text, replacement) {
-  let output = '';
+function findUrlCredentials(text) {
+  const spans = [];
   let index = 0;
   while (index < text.length) {
-    const code = text.charCodeAt(index);
-    if (!isAsciiAlpha(code)) {
-      output += text[index];
+    if (!isAsciiAlpha(text.charCodeAt(index))) {
       index += 1;
       continue;
     }
@@ -782,27 +756,21 @@ function redactUrlCredentials(text, replacement) {
     let schemeEnd = index + 1;
     while (schemeEnd < text.length && schemeEnd - index <= 32 && isSchemeChar(text.charCodeAt(schemeEnd))) schemeEnd += 1;
     if (!startsWithAsciiAt(text, schemeEnd, '://')) {
-      output += text[index];
       index += 1;
       continue;
     }
 
     const authorityStart = schemeEnd + 3;
     let authorityEnd = authorityStart;
-    while (authorityEnd < text.length && !isAuthorityTerminator(text.charCodeAt(authorityEnd))) authorityEnd += 1;
     let at = -1;
-    for (let i = authorityStart; i < authorityEnd; i += 1) {
-      if (text.charCodeAt(i) === 64) at = i;
+    while (authorityEnd < text.length && !isAuthorityTerminator(text.charCodeAt(authorityEnd))) {
+      if (text.charCodeAt(authorityEnd) === 64) at = authorityEnd;
+      authorityEnd += 1;
     }
-    if (at === -1) {
-      output += text.slice(index, authorityEnd);
-      index = authorityEnd;
-      continue;
-    }
-    output += text.slice(index, authorityStart) + replacement + text.slice(at, authorityEnd);
+    if (at !== -1) spans.push(authorityStart, at);
     index = authorityEnd;
   }
-  return output;
+  return spans;
 }
 
 function isAsciiWordBoundaryBefore(text, index) {
@@ -833,6 +801,45 @@ function isQuote(code) {
   return code === 34 || code === 39;
 }
 
+function skipBlanks(text, index) {
+  let cursor = index;
+  while (cursor < text.length && (text.charCodeAt(cursor) === 32 || text.charCodeAt(cursor) === 9)) cursor += 1;
+  return cursor;
+}
+
+/** A quote at index. In JSON text inside a string it has backslashes in front; level counts them. */
+function openingQuote(text, index) {
+  let cursor = index;
+  while (text.charCodeAt(cursor) === 92) cursor += 1;
+  const quote = text.charCodeAt(cursor);
+  return isQuote(quote) ? { quote, level: cursor - index, valueStart: cursor + 1 } : null;
+}
+
+/** Where a quoted value ends, and where to go on. An unclosed value ends with its line. */
+function quotedValueEnd(text, start, { quote, level }) {
+  let index = start;
+  while (index < text.length) {
+    const code = text.charCodeAt(index);
+    if (code === 10 || code === 13) return { end: index, resume: index };
+    if (code === quote) return { end: index, resume: index + 1 };
+    if (code !== 92) {
+      index += 1;
+      continue;
+    }
+    const runStart = index;
+    while (text.charCodeAt(index) === 92) index += 1;
+    const run = index - runStart;
+    if (text.charCodeAt(index) === quote) {
+      if (run < level) return { end: runStart, resume: index + 1 };
+      if (run % (2 * (level + 1)) === level) return { end: index - level, resume: index + 1 };
+      index += 1;
+    } else if (run % 2 === 1) {
+      index += 1;
+    }
+  }
+  return { end: text.length, resume: text.length };
+}
+
 function hasAuthorizationHeaderContext(text, index) {
   let cursor = index - 1;
   if (isQuote(text.charCodeAt(cursor))) cursor -= 1;
@@ -849,84 +856,163 @@ function hasAuthorizationHeaderContext(text, index) {
   return !isAsciiAlphaNumeric(before) && before !== 95;
 }
 
-function redactAuthSchemeTokens(text, replacement) {
-  let output = '';
+function findAuthSchemeTokens(text) {
+  const spans = [];
   let index = 0;
   while (index < text.length) {
     let schemeLength = 0;
+    if ((text.charCodeAt(index) | 32) !== 98) {
+      index += 1;
+      continue;
+    }
     if (startsWithAsciiCaseInsensitiveAt(text, index, 'bearer')) schemeLength = 6;
     else if (startsWithAsciiCaseInsensitiveAt(text, index, 'basic')) schemeLength = 5;
     if (schemeLength === 0 || !isAsciiWordBoundaryBefore(text, index)) {
-      output += text[index];
       index += 1;
       continue;
     }
-    let cursor = index + schemeLength;
-    if (cursor >= text.length || (text.charCodeAt(cursor) !== 32 && text.charCodeAt(cursor) !== 9)) {
-      output += text[index];
+    const tokenStart = skipBlanks(text, index + schemeLength);
+    if (tokenStart === index + schemeLength) {
       index += 1;
       continue;
     }
-    while (cursor < text.length && (text.charCodeAt(cursor) === 32 || text.charCodeAt(cursor) === 9)) cursor += 1;
-    const tokenStart = cursor;
+    let cursor = tokenStart;
     while (cursor < text.length && isBearerTokenChar(text.charCodeAt(cursor))) cursor += 1;
     const token = text.slice(tokenStart, cursor);
-    const authorizationContext = hasAuthorizationHeaderContext(text, index);
-    if (token.length === 0 || (!authorizationContext && !looksLikeTokenShape(token))) {
-      output += text[index];
+    if (token.length === 0 || (!hasAuthorizationHeaderContext(text, index) && !looksLikeTokenShape(token))) {
       index += 1;
       continue;
     }
-    output += text.slice(index, tokenStart) + replacement;
+    spans.push(tokenStart, cursor);
     index = cursor;
   }
-  return output;
+  return spans;
+}
+
+const AUTH_HEADER_RE = /(?<![A-Za-z0-9])authorization(?:\\*["'])?\]?[ \t]*(?:=>|:=|[:=])[ \t]*[[(]?(?:[bu]{1,2}(?=\\*["']))?/gi;
+const AUTH_SCHEME_RE = /^([A-Za-z][A-Za-z0-9-]*)[ \t]+/;
+const AUTH_CREDENTIAL_RE = /^[^\s"',;\\]+/;
+const AUTH_QUOTED_PARAMETER_RE = /^[A-Za-z0-9_-]+[ \t]*=[ \t]*\\*["']/;
+const AUTH_TOKEN_SCHEMES = new Set([
+  'token', 'apikey', 'api-key', 'key', 'jwt', 'dpop', 'negotiate', 'ntlm', 'hmac', 'bot',
+  'sso-key', 'splunk', 'sharedkey', 'sharedkeylite', 'sharedaccesssignature', 'privatetoken'
+]);
+const AUTH_PARAMETER_SCHEMES = new Set([
+  'digest', 'oauth', 'hawk', 'signature', 'mac', 'vapid', 'mutual', 'scram-sha-1', 'scram-sha-256', 'aws4-hmac-sha256'
+]);
+
+/** End of an unquoted header value: a line break, or a written one (backslash n) outside quotes. */
+function headerValueEnd(text, start) {
+  let quoted = false;
+  let index = start;
+  while (index < text.length) {
+    const code = text.charCodeAt(index);
+    if (code === 10 || code === 13) return index;
+    if (code === 34) quoted = !quoted;
+    if (code === 92 && !quoted) {
+      let end = index + 1;
+      while (text.charCodeAt(end) === 92) end += 1;
+      const next = text.charCodeAt(end);
+      if (next === 110 || next === 114) return index;
+      index = end;
+      continue;
+    }
+    index += 1;
+  }
+  return index;
+}
+
+/** Credentials in an Authorization or Proxy-Authorization header, for schemes other than Bearer and Basic. */
+function findAuthorizationHeaders(text) {
+  const spans = [];
+  let covered = 0;
+  for (const match of text.matchAll(AUTH_HEADER_RE)) {
+    if (match.index < covered) continue;
+    let start = match.index + match[0].length;
+    const opening = openingQuote(text, start);
+    if (opening) start = opening.valueStart;
+    const end = opening ? quotedValueEnd(text, start, opening).end : headerValueEnd(text, start);
+    covered = end;
+    const value = text.slice(start, end);
+    const scheme = AUTH_SCHEME_RE.exec(value);
+    const name = scheme ? scheme[1].toLowerCase() : '';
+    const rest = scheme ? value.slice(scheme[0].length) : '';
+    const restStart = end - rest.length;
+    if (name === 'bearer' || name === 'basic') {
+      if (opening && rest.length > 0) spans.push(restStart, end);
+      continue;
+    }
+    // Digest and similar schemes carry a list of parameters up to the end of the value.
+    if ((AUTH_PARAMETER_SCHEMES.has(name) && rest.includes('=')) || AUTH_QUOTED_PARAMETER_RE.test(rest)) {
+      spans.push(restStart, end);
+      continue;
+    }
+    let credential = AUTH_CREDENTIAL_RE.exec(rest);
+    if (credential && (AUTH_TOKEN_SCHEMES.has(name) || looksLikeTokenShape(credential[0]))) {
+      spans.push(restStart, restStart + credential[0].length);
+      continue;
+    }
+    if (!scheme && opening) {
+      if (end > start) spans.push(start, end);
+      continue;
+    }
+    credential = AUTH_CREDENTIAL_RE.exec(value);
+    if (credential && looksLikeTokenShape(credential[0])) spans.push(start, start + credential[0].length);
+  }
+  return spans;
 }
 
 function matchCookieHeaderName(text, index) {
+  const first = text.charCodeAt(index) | 32;
+  if (first !== 99 && first !== 115) return 0;
   if (startsWithAsciiCaseInsensitiveAt(text, index, 'set-cookie')) return 'set-cookie'.length;
   if (startsWithAsciiCaseInsensitiveAt(text, index, 'cookie')) return 'cookie'.length;
   return 0;
 }
 
-function redactCookieHeaders(text, replacement) {
-  let output = '';
+/** Already masked, and a written line break follows: the next lines are not part of the header. */
+function isMaskedLine(text, index, replacement) {
+  const end = index + replacement.length;
+  return text.startsWith(replacement, index) && text.charCodeAt(end) === 92 &&
+    (text.charCodeAt(end + 1) === 110 || text.charCodeAt(end + 1) === 114);
+}
+
+function findCookieHeaders(text, replacement) {
+  const spans = [];
   let index = 0;
   while (index < text.length) {
     const nameLength = matchCookieHeaderName(text, index);
     if (nameLength === 0 || !isAsciiWordBoundaryBefore(text, index)) {
-      output += text[index];
       index += 1;
       continue;
     }
     let cursor = index + nameLength;
     if (isAsciiAlphaNumeric(text.charCodeAt(cursor)) || text.charCodeAt(cursor) === 95) {
-      output += text[index];
       index += 1;
       continue;
     }
-    const quotedName = isQuote(text.charCodeAt(cursor));
-    if (quotedName) cursor += 1;
-    while (cursor < text.length && (text.charCodeAt(cursor) === 32 || text.charCodeAt(cursor) === 9)) cursor += 1;
+    const nameQuote = openingQuote(text, cursor);
+    if (nameQuote) cursor = nameQuote.valueStart;
+    cursor = skipBlanks(text, cursor);
     if (text.charCodeAt(cursor) !== 58) {
-      output += text[index];
       index += 1;
       continue;
     }
-    cursor += 1;
-    while (cursor < text.length && (text.charCodeAt(cursor) === 32 || text.charCodeAt(cursor) === 9)) cursor += 1;
-    const quote = quotedName && isQuote(text.charCodeAt(cursor)) ? text.charCodeAt(cursor) : 0;
-    if (quote !== 0) cursor += 1;
+    cursor = skipBlanks(text, cursor + 1);
+    const opening = nameQuote ? openingQuote(text, cursor) : null;
     let valueEnd = cursor;
-    while (valueEnd < text.length && text.charCodeAt(valueEnd) !== 10 && text.charCodeAt(valueEnd) !== 13) {
-      if (quote !== 0 && text.charCodeAt(valueEnd) === quote) break;
-      valueEnd += quote !== 0 && text.charCodeAt(valueEnd) === 92 ? 2 : 1;
+    if (opening) {
+      cursor = opening.valueStart;
+      valueEnd = quotedValueEnd(text, cursor, opening).end;
+    } else if (isMaskedLine(text, cursor, replacement)) {
+      valueEnd = cursor + replacement.length;
+    } else {
+      while (valueEnd < text.length && text.charCodeAt(valueEnd) !== 10 && text.charCodeAt(valueEnd) !== 13) valueEnd += 1;
     }
-    valueEnd = Math.min(valueEnd, text.length);
-    output += text.slice(index, cursor) + replacement;
+    spans.push(cursor, valueEnd);
     index = valueEnd;
   }
-  return output;
+  return spans;
 }
 
 function isKeySeparator(code) {
@@ -934,27 +1020,27 @@ function isKeySeparator(code) {
 }
 
 function matchGenericSecretKey(text, index) {
-  for (const canonical of GENERIC_SECRET_KEYS) {
-    let ti = index;
-    let ki = 0;
+  let first = index;
+  while (isKeySeparator(text.charCodeAt(first))) first += 1;
+  const candidates = GENERIC_SECRET_KEYS_BY_FIRST[text.charCodeAt(first) | 32];
+  if (candidates === undefined) return null;
+  for (const canonical of candidates) {
+    let ti = first + 1;
+    let ki = 1;
     while (ki < canonical.length) {
-      while (ti < text.length && isKeySeparator(text.charCodeAt(ti))) ti += 1;
-      if (ti >= text.length) break;
-      if (asciiLower(text[ti]) !== canonical[ki]) break;
+      while (isKeySeparator(text.charCodeAt(ti))) ti += 1;
+      // The names are lower case letters, and only a letter becomes one with this bit set.
+      if ((text.charCodeAt(ti) | 32) !== canonical.charCodeAt(ki)) break;
       ti += 1;
       ki += 1;
     }
-    if (ki === canonical.length) {
-      const next = text.charCodeAt(ti);
-      if (ti < text.length && isAsciiAlphaNumeric(next)) continue;
-      return { end: ti, canonical };
-    }
+    if (ki === canonical.length && !isAsciiAlphaNumeric(text.charCodeAt(ti))) return { end: ti, canonical };
   }
   return null;
 }
 
-function redactGenericKeyValues(text, replacement) {
-  let output = '';
+function findGenericKeyValues(text) {
+  const spans = [];
   let index = 0;
   let separatorEnd = 0;
   let separatorMatch = null;
@@ -972,67 +1058,44 @@ function redactGenericKeyValues(text, replacement) {
       keyMatch = matchGenericSecretKey(text, index);
     }
     if (!keyMatch || !isAsciiWordBoundaryBefore(text, index)) {
-      output += text[index];
       index += 1;
       continue;
     }
-    let cursor = keyMatch.end;
-    if (text.charCodeAt(cursor) === 34 || text.charCodeAt(cursor) === 39) cursor += 1;
-    while (cursor < text.length && (text.charCodeAt(cursor) === 32 || text.charCodeAt(cursor) === 9)) cursor += 1;
+    const keyQuote = openingQuote(text, keyMatch.end);
+    let cursor = skipBlanks(text, keyQuote ? keyQuote.valueStart : keyMatch.end);
     if (text.charCodeAt(cursor) !== 58 && text.charCodeAt(cursor) !== 61) {
-      output += text[index];
       index += 1;
       continue;
     }
-    cursor += 1;
-    while (cursor < text.length && (text.charCodeAt(cursor) === 32 || text.charCodeAt(cursor) === 9)) cursor += 1;
+    cursor = skipBlanks(text, cursor + 1);
 
-    const quote = text.charCodeAt(cursor);
-    if (quote === 34 || quote === 39) {
-      const valueStart = cursor + 1;
-      let valueEnd = valueStart;
-      let closed = false;
-      while (valueEnd < text.length) {
-        const code = text.charCodeAt(valueEnd);
-        if (code === 92) {
-          valueEnd += 2;
-          continue;
-        }
-        if (code === quote) {
-          closed = true;
-          break;
-        }
-        if (code === 10 || code === 13) break;
-        valueEnd += 1;
-      }
-      const valueLength = valueEnd - valueStart;
-      if (valueLength > 0) {
-        output += text.slice(index, valueStart) + replacement;
-        if (closed) output += text[valueEnd];
-        index = closed ? valueEnd + 1 : valueEnd;
+    const opening = openingQuote(text, cursor);
+    if (opening) {
+      const { end, resume } = quotedValueEnd(text, opening.valueStart, opening);
+      if (end > opening.valueStart) {
+        spans.push(opening.valueStart, end);
+        index = resume;
       } else {
-        output += text.slice(index, cursor + 1);
-        index = cursor + 1;
+        index = opening.valueStart;
       }
       continue;
     }
 
-    const valueStart = cursor;
-    let valueEnd = valueStart;
-    while (valueEnd < text.length) {
-      const code = text.charCodeAt(valueEnd);
-      if (code <= 32 || code === 44 || code === 59 || code === 38 || code === 34 || code === 39) break;
-      valueEnd += 1;
-    }
-    if (valueEnd > valueStart) {
-      output += text.slice(index, valueStart) + replacement;
+    let valueEnd = cursor;
+    while (valueEnd < text.length && !isValueDelimiter(text.charCodeAt(valueEnd))) valueEnd += 1;
+    if (valueEnd > cursor) {
+      spans.push(cursor, valueEnd);
       index = valueEnd;
     } else {
-      output += text[index];
       index += 1;
     }
   }
-  return output;
+  return spans;
+}
+
+/** Where an unquoted value ends: white space or a control, comma, semicolon, ampersand or quote. */
+function isValueDelimiter(code) {
+  return code <= 32 || code === 44 || code === 59 || code === 38 || isQuote(code);
 }
 
 const JWT_RE = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]+\.(?:[A-Za-z0-9_-]{8,})?(?![A-Za-z0-9_-])/g;
@@ -1050,11 +1113,12 @@ const VENDOR_TOKEN_PATTERNS = Object.freeze([
   /(?<![A-Za-z0-9_-])AIza[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/g
 ]);
 
-function redactVendorTokens(text, replacement) {
-  let output = text;
-  output = output.replace(JWT_RE, replacement);
-  for (const pattern of VENDOR_TOKEN_PATTERNS) output = output.replace(pattern, replacement);
-  return output;
+function findPattern(text, pattern, accept) {
+  const spans = [];
+  for (const match of text.matchAll(pattern)) {
+    if (accept === undefined || accept(match[0])) spans.push(match.index, match.index + match[0].length);
+  }
+  return spans;
 }
 
 const EMAIL_RE = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}(?![A-Za-z0-9_%+-]|\.[A-Za-z0-9])/g;
@@ -1093,12 +1157,11 @@ function luhnValid(digits) {
   return sum % 10 === 0;
 }
 
-function redactLuhnCards(text, replacement) {
-  let output = '';
+function findLuhnCards(text) {
+  const spans = [];
   let index = 0;
   while (index < text.length) {
     if (!isAsciiDigit(text.charCodeAt(index)) || (index > 0 && isAsciiAlphaNumeric(text.charCodeAt(index - 1)))) {
-      output += text[index];
       index += 1;
       continue;
     }
@@ -1121,41 +1184,458 @@ function redactLuhnCards(text, replacement) {
     }
     const after = text.charCodeAt(end);
     if (digits.length >= 13 && digits.length <= 19 && luhnValid(digits) && (end >= text.length || !isAsciiAlphaNumeric(after))) {
-      output += replacement;
-    } else {
-      output += text.slice(index, end);
+      spans.push(index, end);
     }
     index = end;
   }
-  return output;
+  return spans;
 }
 
-function applyOptionalPii(text, cfg) {
-  let output = text;
-  if (cfg.pii.luhnCard) output = redactLuhnCards(output, cfg.replacement);
-  if (cfg.pii.ssn) {
-    output = output.replace(SSN_RE, (match) => validSsn(match) ? cfg.replacement : match);
-  }
-  if (cfg.pii.ipv4) {
-    output = output.replace(IPV4_RE, (match) => validIpv4(match) ? cfg.replacement : match);
-  }
-  if (cfg.pii.email) output = output.replace(EMAIL_RE, cfg.replacement);
-  return output;
+/*
+ * Detection views.
+ *
+ * Terminal codes and invisible characters can stand in front of a secret or
+ * inside it. The detectors therefore also read the text as a person would see
+ * it: without them. Each character of such a view knows its place in the
+ * original text, so a match is replaced there, with the codes inside it, and
+ * codes around it stay.
+ */
+
+// Codes that programs write to colour text, clear a line or move the cursor.
+const STYLE_CODE_RE = /[?<=>]?\d{0,4}(?:[;:]\d{0,4}){0,31}[mKJHGhl]/y;
+// The number in front of the content of a title (0;) or a link (8;;).
+const STRING_PARAMETER_RE = /\d{1,4};{1,2}/y;
+// Colour codes after a log system has dropped the escape character.
+const BARE_STYLE_CODE_RE = /\[\d{1,3}(?:;\d{1,3}){0,15}[mK]/y;
+// Characters written as text, for example \n or \u001b in a JSON string.
+const ESCAPE_TEXT_RE = /\\+(?:U([0-9A-Fa-f]{8})|u\{0{0,8}([0-9A-Fa-f]{1,6})\}|u([0-9A-Fa-f]{4})|x([0-9A-Fa-f]{2})|(033|[eE](?=\[))|[abfnrtv0])/y;
+const VIEW_NEEDED_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\uffff\\%]|\[\d{1,3}[;mK]/;
+
+// What a detector needs a word boundary in front of.
+const SECRET_START_RE = new RegExp(
+  '[_-]{0,8}(?:' + GENERIC_SECRET_KEYS.map((key) => key.split('').join('[_-]{0,8}')).join('|') + ')' +
+  '[\\\\"\']{0,8}[ \\t]{0,64}[:=]|(?:proxy-)?authorization|(?:set-)?cookie|(?:bearer|basic)[ \\t]|' +
+  'A[A-Z]{3}[A-Z0-9]{16}|gh[pousr]_|github_pat_|[sr]k_(?:live|test)_|whsec_|xox[baprs]-|xapp-|sk-|npm_|pypi-|AIza|eyJ', 'iy'
+);
+const FIXED_LENGTH_TOKENS = Object.freeze([
+  [20, /^(?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA)[A-Z0-9]{16}$/],
+  [39, /^AIza[A-Za-z0-9_-]{35}$/]
+]);
+const READING = Object.freeze({ WHOLE: 0, PARAMETERS: 1, START: 2 });
+const START_HINT = -1;
+const END_HINT = -2;
+
+/** Characters a reader does not see. A few of them are not unsafe, so the sanitizer leaves them. */
+function isInvisible(cp) {
+  return (isUnsafeControlOrFormat(cp) && !isLineBreakOrTab(cp)) || cp === 0x034f || cp === 0x115f || cp === 0x1160 ||
+    cp === 0x17b4 || cp === 0x17b5 || cp === 0x3164 || cp === 0xffa0 || (cp >= 0x180b && cp <= 0x180f);
 }
 
-function redactSecretsCore(text, cfg) {
+function isLineBreakOrTab(cp) {
+  return cp === 9 || cp === 10 || cp === 13 || cp === 0x85 || cp === 0x2028 || cp === 0x2029;
+}
+
+function isStringTerminator(text, index, allowBel) {
+  const code = text.charCodeAt(index);
+  return code === 0x9c || (allowBel && code === 0x07) || (code === 0x5c && text.charCodeAt(index - 1) === 0x1b);
+}
+
+function matchEnd(pattern, text, index) {
+  pattern.lastIndex = index;
+  return pattern.test(text) ? pattern.lastIndex : -1;
+}
+
+function fromCodeUnits(units) {
+  let text = '';
+  for (let i = 0; i < units.length; i += 8192) text += String.fromCharCode.apply(null, units.subarray(i, i + 8192));
+  return text;
+}
+
+/**
+ * Build a view of text without codes and invisible characters. Line breaks and tabs stay.
+ *
+ * A damaged code can be read in more than one way, so reading says how much of it goes:
+ * WHOLE: up to where a terminal and sanitizeLogLine end it, even if that is far into the text.
+ * PARAMETERS: its start and its numbers. START: its start only.
+ * Ordinary colour, clear and cursor codes always go whole.
+ */
+function buildView(text, reading) {
+  const whole = reading === READING.WHOLE;
+  const length = text.length;
+  const units = new Uint16Array(length);
+  const starts = new Int32Array(length);
+  const ends = new Int32Array(length);
+  const marks = [];
+  let size = 0;
+  let index = 0;
+  let removed = false;
+  let codeStart = -1;
+  let payloadEnd = -1;
+  const nextTerminator = new Map();
+
+  const keep = (end) => {
+    while (index < end) {
+      units[size] = text.charCodeAt(index);
+      starts[size] = codeStart === -1 ? index : codeStart;
+      ends[size] = index + 1;
+      codeStart = -1;
+      size += 1;
+      index += 1;
+    }
+  };
+  const mark = (isCut) => {
+    if (marks.length > 0 && marks[marks.length - 2] === size) marks[marks.length - 1] = marks[marks.length - 1] || isCut;
+    else marks.push(size, isCut);
+  };
+  const drop = (end) => {
+    removed = true;
+    index = end;
+    mark(true);
+  };
+  // Drop only the start of a code, and its parameters if this reading says so.
+  // A match right behind it also replaces the start, so no half code is left over.
+  const dropStart = (bodyStart, parameterEnd) => {
+    const start = index;
+    drop(reading === READING.PARAMETERS ? parameterEnd : bodyStart);
+    codeStart = start;
+    if (index < parameterEnd) {
+      keep(parameterEnd);
+      mark(true);
+      codeStart = start;
+    }
+    if (isAsciiAlphaNumeric(text.charCodeAt(index))) {
+      keep(index + 1);
+      mark(true);
+    }
+  };
+  const separate = () => {
+    units[size] = 32;
+    starts[size] = index;
+    ends[size] = END_HINT;
+    size += 1;
+  };
+  // A link or title. Its content is read apart from the text around it, or as part of the text if it never ends.
+  const dropStringStart = (bodyStart, allowBel) => {
+    let end = nextTerminator.get(allowBel);
+    if (end === undefined || end <= bodyStart) {
+      end = scanStringControlSequence(text, bodyStart, allowBel);
+      if (end === length && !isStringTerminator(text, end - 1, allowBel)) end = Infinity;
+      nextTerminator.set(allowBel, end);
+    }
+    if (end === Infinity) {
+      dropStart(bodyStart, Math.max(bodyStart, matchEnd(STRING_PARAMETER_RE, text, bodyStart)));
+      return;
+    }
+    separate();
+    drop(bodyStart);
+    payloadEnd = Math.max(payloadEnd, end);
+  };
+  const dropCode = (bodyStart) => {
+    const styleEnd = matchEnd(STYLE_CODE_RE, text, bodyStart);
+    if (styleEnd !== -1) {
+      drop(styleEnd);
+      return;
+    }
+    let parameterEnd = bodyStart;
+    while (parameterEnd < length && text.charCodeAt(parameterEnd) >= 0x30 && text.charCodeAt(parameterEnd) <= 0x3f) parameterEnd += 1;
+    dropStart(bodyStart, parameterEnd);
+  };
+
+  while (index < length) {
+    if (payloadEnd !== -1 && index >= payloadEnd) {
+      separate();
+      payloadEnd = -1;
+    }
+    const code = text.charCodeAt(index);
+    if (code === 0x1b) {
+      const next = text.charCodeAt(index + 1);
+      if (whole) drop(scanEscapeSequence(text, index));
+      else if (next === 0x5b) dropCode(index + 2);
+      else if (next === 0x5c) drop(index + 2);
+      else if (next === 0x28 && (text[index + 2] === 'B' || text[index + 2] === '0')) drop(index + 3);
+      else if (next === 0x5d || next === 0x50 || next === 0x58 || next === 0x5e || next === 0x5f) dropStringStart(index + 2, next === 0x5d);
+      else if (next === 0x28) dropStart(index + 2, index + 2);
+      else dropStart(index + 1, index + 1);
+    } else if (code === 0x9b) {
+      if (whole) drop(scanC1ControlSequence(text, index, code));
+      else dropCode(index + 1);
+    } else if (code === 0x90 || code === 0x98 || (code >= 0x9d && code <= 0x9f)) {
+      if (whole) drop(scanC1ControlSequence(text, index, code));
+      else dropStringStart(index + 1, code === 0x9d);
+    } else if (code === 92) {
+      ESCAPE_TEXT_RE.lastIndex = index;
+      const match = ESCAPE_TEXT_RE.exec(text);
+      if (match === null) {
+        let runEnd = index + 1;
+        while (text.charCodeAt(runEnd) === 92) runEnd += 1;
+        keep(runEnd);
+        continue;
+      }
+      const end = index + match[0].length;
+      const hex = match[1] || match[2] || match[3] || match[4];
+      const cp = match[5] ? 0x1b : hex ? parseInt(hex, 16) : 10;
+      if (cp === 0x9b) dropCode(end);
+      else if (cp === 0x1b && text.charCodeAt(end) === 0x5b) dropCode(end + 1);
+      else if (cp === 0x1b && text.startsWith('(B', end)) drop(end + 2);
+      else if (isInvisible(cp)) drop(end);
+      else {
+        keep(end);
+        mark(false);
+      }
+    } else if (code === 37 && isAsciiHexDigit(text.charCodeAt(index + 1)) && isAsciiHexDigit(text.charCodeAt(index + 2))) {
+      keep(index + 3);
+      mark(false);
+    } else if (code === 91 || code === 94 || code === 0x241b) {
+      // [32m, ^[[32m and the visible escape symbol followed by [32m.
+      const bodyStart = code === 91 ? index : code === 94 && text.charCodeAt(index + 1) === 91 ? index + 2 : index + 1;
+      const end = code === 94 && bodyStart === index + 1 ? -1 : matchEnd(BARE_STYLE_CODE_RE, text, bodyStart);
+      if (end === -1) keep(index + 1);
+      else drop(end);
+    } else if (code >= 0x20 && code < 0x7f) {
+      keep(index + 1);
+    } else {
+      const paired = isHighSurrogate(code) && isLowSurrogate(text.charCodeAt(index + 1));
+      const cp = paired ? text.codePointAt(index) : code;
+      const lone = !paired && (isHighSurrogate(code) || isLowSurrogate(code));
+      const end = index + (paired ? 2 : 1);
+      if (lone || isInvisible(cp)) drop(end);
+      else keep(end);
+    }
+  }
+  return {
+    text: fromCodeUnits(units.subarray(0, size)),
+    starts: starts.subarray(0, size),
+    ends: ends.subarray(0, size),
+    marks,
+    removed
+  };
+}
+
+/**
+ * A removed code, or a written line break, can also end a word: \npassword=...
+ * There the view gets a space, where a secret starts right after it. A match
+ * that ends at such a space goes on to the end of the word, because the code
+ * could also have been inside one longer secret.
+ */
+function addBoundaryHints(view, cfg) {
+  const { text, marks } = view;
+  const anyPii = cfg.pii.email || cfg.pii.luhnCard || cfg.pii.ssn || cfg.pii.ipv4;
+  const hints = [];
+  for (let i = 0; i < marks.length; i += 2) {
+    const at = marks[i];
+    if (at === 0 || at >= text.length) continue;
+    const before = text.charCodeAt(at - 1);
+    const after = text.charCodeAt(at);
+    if (!isTokenCharacter(before) || !isTokenCharacter(after)) continue;
+    if (matchEnd(SECRET_START_RE, text, at) !== -1 || (anyPii && !isAsciiDigit(before) && isAsciiDigit(after))) hints.push(at, START_HINT);
+    else if (marks[i + 1] && FIXED_LENGTH_TOKENS.some(([size, shape]) => at >= size && shape.test(text.slice(at - size, at)))) hints.push(at, END_HINT);
+  }
+  if (hints.length === 0) return view;
+
+  const size = text.length + hints.length / 2;
+  const starts = new Int32Array(size);
+  const ends = new Int32Array(size);
+  const chunks = [];
+  let wordEnd = text.length;
+  let sourceEnd = text.length;
+  let target = size;
+  for (let i = hints.length - 2; i >= 0; i -= 2) {
+    const at = hints[i];
+    let cursor = at;
+    while (cursor < sourceEnd && !isValueDelimiter(text.charCodeAt(cursor))) cursor += 1;
+    if (cursor < sourceEnd) wordEnd = cursor;
+    target -= sourceEnd - at;
+    starts.set(view.starts.subarray(at, sourceEnd), target);
+    ends.set(view.ends.subarray(at, sourceEnd), target);
+    chunks.push(text.slice(at, sourceEnd), ' ');
+    target -= 1;
+    starts[target] = view.ends[wordEnd - 1];
+    ends[target] = hints[i + 1];
+    sourceEnd = at;
+  }
+  starts.set(view.starts.subarray(0, sourceEnd));
+  ends.set(view.ends.subarray(0, sourceEnd));
+  chunks.push(text.slice(0, sourceEnd));
+  return { text: chunks.reverse().join(''), starts, ends };
+}
+
+function detectionViews(text, cfg) {
+  if (!VIEW_NEEDED_RE.test(text)) return [];
+  const views = [];
+  const add = (view) => {
+    if (view.text !== text && !views.some((other) => other.text === view.text)) views.push(view);
+  };
+  for (const reading of [READING.WHOLE, READING.PARAMETERS, READING.START]) {
+    const view = buildView(text, reading);
+    add(view);
+    add(addBoundaryHints(view, cfg));
+    if (!view.removed) break;
+  }
+  return views;
+}
+
+/** Where a match in a view is in the original text. */
+function originalSpan({ starts, ends, length }, from, to) {
+  let first = from;
+  let last = to - 1;
+  while (first < last && ends[first] < 0) first += 1;
+  while (last > first && ends[last] < 0) last -= 1;
+  const start = first < starts.length ? starts[first] : length;
+  if (to <= from) return [start, start];
+  const end = last + 1 < ends.length && ends[last + 1] === START_HINT ? Math.max(ends[last], starts[last + 1]) : ends[last];
+  return [start, end];
+}
+
+/** Replace spans, a flat ordered list of start and end, in doc.text. A mapped doc also notes them as places in the original. */
+function replaceSpans(doc, spans, replacement) {
+  if (spans.length === 0) return;
+  const { text, starts, ends } = doc;
+  const chunks = [];
+  let index = 0;
+  for (let i = 0; i < spans.length; i += 2) {
+    chunks.push(text.slice(index, spans[i]), replacement);
+    index = spans[i + 1];
+  }
+  chunks.push(text.slice(index));
+  const output = chunks.join('');
+  if (starts) {
+    const newStarts = new Int32Array(output.length);
+    const newEnds = new Int32Array(output.length);
+    let source = 0;
+    let target = 0;
+    for (let i = 0; i < spans.length; i += 2) {
+      newStarts.set(starts.subarray(source, spans[i]), target);
+      newEnds.set(ends.subarray(source, spans[i]), target);
+      target += spans[i] - source;
+      const hit = originalSpan(doc, spans[i], spans[i + 1]);
+      doc.hits.push(hit);
+      newStarts.fill(hit[0], target, target + replacement.length);
+      newEnds.fill(hit[1], target, target + replacement.length);
+      target += replacement.length;
+      source = spans[i + 1];
+    }
+    newStarts.set(starts.subarray(source), target);
+    newEnds.set(ends.subarray(source), target);
+    doc.starts = newStarts;
+    doc.ends = newEnds;
+  }
+  doc.text = output;
+}
+
+function mergeHits(hits) {
+  const merged = [];
+  for (const [start, end] of [...hits].sort((a, b) => a[0] - b[0] || b[1] - a[1])) {
+    const last = merged[merged.length - 1];
+    if (last && (start < last[1] || (start === end && start === last[1]))) last[1] = Math.max(last[1], end);
+    else merged.push([start, end]);
+  }
+  return merged;
+}
+
+function runDetectors(doc, extraSecrets, cfg) {
+  const { replacement, pii } = cfg;
+  const apply = (find) => replaceSpans(doc, find(doc.text), replacement);
   // Whole caller secrets go first, because a detector could replace only part of one.
   // Short ones wait, because they could break up a token that a detector knows.
-  let output = redactExtraSecrets(text, cfg, 8);
-  output = redactPemBlocks(output, cfg.replacement);
-  output = redactUrlCredentials(output, cfg.replacement);
-  output = redactAuthSchemeTokens(output, cfg.replacement);
-  output = redactCookieHeaders(output, cfg.replacement);
-  output = redactGenericKeyValues(output, cfg.replacement);
-  output = redactVendorTokens(output, cfg.replacement);
-  output = redactExtraSecrets(output, cfg, 1);
-  output = applyOptionalPii(output, cfg);
-  return output;
+  apply((text) => findExtraSecrets(text, extraSecrets, 8).flat());
+  apply(findPemBlocks);
+  apply(findUrlCredentials);
+  apply(findAuthSchemeTokens);
+  apply(findAuthorizationHeaders);
+  apply((text) => findCookieHeaders(text, replacement));
+  apply(findGenericKeyValues);
+  apply((text) => findPattern(text, JWT_RE));
+  for (const pattern of VENDOR_TOKEN_PATTERNS) apply((text) => findPattern(text, pattern));
+  apply((text) => findExtraSecrets(text, extraSecrets, 1).flat());
+  if (pii.luhnCard) apply(findLuhnCards);
+  if (pii.ssn) apply((text) => findPattern(text, SSN_RE, validSsn));
+  if (pii.ipv4) apply((text) => findPattern(text, IPV4_RE, validIpv4));
+  if (pii.email) apply((text) => findPattern(text, EMAIL_RE));
+}
+
+/** A caller secret can hold characters that a reader does not see. A very short rest would match too much. */
+function visibleSecrets(cfg) {
+  const secrets = [...cfg.extraSecrets];
+  for (const secret of cfg.extraSecrets) {
+    if (!VIEW_NEEDED_RE.test(secret)) continue;
+    const view = buildView(secret, READING.WHOLE);
+    if (view.removed && view.text.length >= 8) secrets.push(view.text);
+  }
+  return secrets;
+}
+
+/** The places of the terminal codes that canonicalizeLine removes. */
+function terminalCodes(text) {
+  const codes = [];
+  let index = 0;
+  while (index < text.length) {
+    const code = text.charCodeAt(index);
+    let end = index + 1;
+    if (code === 0x1b) end = scanEscapeSequence(text, index);
+    else if (code >= 0x90 && code <= 0x9f) end = scanC1ControlSequence(text, index, code);
+    if (code === 0x1b || end > index + 1) codes.push([index, end]);
+    index = end;
+  }
+  return codes;
+}
+
+/**
+ * With withoutCodes set, terminal codes are removed as well. They are found in the original text, so a
+ * replacement cannot turn a rest of a code into another one, or bring back text that a code hides.
+ */
+function redactSecretsCore(text, cfg, withoutCodes = false) {
+  const codes = withoutCodes ? terminalCodes(text) : [];
+  const views = detectionViews(text, cfg);
+  const extraSecrets = visibleSecrets(cfg);
+  const doc = { text, length: text.length, starts: null, ends: null, hits: [] };
+  if (views.length > 0 || extraSecrets.length > 0) {
+    doc.starts = new Int32Array(text.length);
+    doc.ends = new Int32Array(text.length);
+    for (let i = 0; i < text.length; i += 1) {
+      doc.starts[i] = i;
+      doc.ends[i] = i + 1;
+    }
+  }
+  // A detector can replace a part of a short caller secret, so note where they all are first.
+  const found = findExtraSecrets(text, extraSecrets, 1);
+  runDetectors(doc, extraSecrets, cfg);
+  for (const view of views) {
+    const viewDoc = { text: view.text, length: text.length, starts: view.starts, ends: view.ends, hits: [] };
+    const exact = findExtraSecrets(view.text, extraSecrets, 1).map(([start, end]) => originalSpan(viewDoc, start, end));
+    runDetectors(viewDoc, extraSecrets, cfg);
+    for (const hit of [exact, viewDoc.hits].flat()) if (hit[1] > hit[0]) found.push(hit);
+  }
+  if (found.length === 0 && codes.length === 0) return doc.text;
+
+  const known = mergeHits(doc.hits);
+  const merged = mergeHits(known.concat(found));
+  if (codes.length === 0 && merged.length === known.length && merged.every((hit, i) => hit[0] === known[i][0] && hit[1] === known[i][1])) return doc.text;
+
+  const chunks = [];
+  let index = 0;
+  let next = 0;
+  // Copy up to end without codes. Says whether anything was there.
+  const copy = (end, keep) => {
+    let seen = false;
+    while (index < end) {
+      while (next < codes.length && codes[next][1] <= index) next += 1;
+      const inCode = next < codes.length && codes[next][0] <= index;
+      const stop = Math.min(end, next < codes.length ? codes[next][inCode ? 1 : 0] : end);
+      if (!inCode) {
+        seen = true;
+        if (keep) chunks.push(text.slice(index, stop));
+      }
+      index = stop;
+    }
+    return seen;
+  };
+  for (const [start, end] of merged) {
+    copy(start, true);
+    const hidden = start === end && next < codes.length && codes[next][0] < start && start < codes[next][1];
+    if (copy(end, false) || (start === end && !hidden)) chunks.push(cfg.replacement);
+  }
+  copy(text.length, true);
+  return chunks.join('');
 }
 
 function redactSecrets(text, options) {
@@ -1165,10 +1645,15 @@ function redactSecrets(text, options) {
 }
 
 function sanitizeAndRedactString(text, cfg) {
-  const initiallyRedacted = redactSecretsCore(text, cfg);
+  const initiallyRedacted = redactSecretsCore(text, cfg, true);
   const canonical = canonicalizeLine(initiallyRedacted, cfg);
   const redacted = redactSecretsCore(canonical, cfg);
   return truncateCanonicalText(redacted, cfg);
+}
+
+/** A key name as a reader sees it, for comparing with sensitive names. */
+function visibleKeyName(key) {
+  return VIEW_NEEDED_RE.test(key) ? normalizeKeyName(buildView(key, READING.WHOLE).text) : normalizeKeyName(key);
 }
 
 function normalizeObjectPathSegment(key) {
@@ -1333,7 +1818,7 @@ function sanitizeMapValue(value, depth, path, state, cfg) {
     if (typeof entry[0] === 'string') {
       const rawSegment = normalizeObjectPathSegment(entry[0]);
       const safeSegment = typeof safeEntryKey === 'string' ? normalizeObjectPathSegment(safeEntryKey) : '';
-      keySensitive = cfg.sensitiveKeys.has(rawSegment) || cfg.sensitiveKeys.has(safeSegment);
+      keySensitive = cfg.sensitiveKeys.has(rawSegment) || cfg.sensitiveKeys.has(safeSegment) || cfg.sensitiveKeys.has(visibleKeyName(entry[0]));
     }
     output.push([
       safeEntryKey,
@@ -1375,9 +1860,10 @@ function copyEnumerableProperties(value, output, depth, path, state, cfg, skippe
     const safeSegment = normalizeObjectPathSegment(safeKey);
     if (skippedSegments !== undefined && (skippedSegments.has(keyText) || skippedSegments.has(safeKey))) continue;
     const childPath = path.concat(safeSegment);
-    const rawChildPath = path.concat(rawSegment);
-    const sensitive = cfg.sensitiveKeys.has(rawSegment) || cfg.sensitiveKeys.has(safeSegment) ||
-      pathIsRedacted(childPath, cfg) || pathIsRedacted(rawChildPath, cfg);
+    const visibleSegment = visibleKeyName(keyText);
+    const sensitive = [...new Set([rawSegment, safeSegment, visibleSegment])].some((segment) => (
+      cfg.sensitiveKeys.has(segment) || pathIsRedacted(path.concat(segment), cfg)
+    ));
     let child;
     if (sensitive) {
       child = cfg.replacement;
