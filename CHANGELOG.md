@@ -18,9 +18,13 @@ Everybody who masks coloured logs or log lines that hold JSON text should upgrad
 
 Look again at logs that were cleaned with an earlier version before you share them, and replace any secret that is still readable in one.
 
+One case is not covered: a terminal code that is cut off inside a secret can leave the secret readable.
+
 ### Changed
 
-- A code inside a masked secret is removed with it. Text without a secret comes out as before in both modes.
-- `Authorization` headers with an unknown scheme, or without one, are masked when the value looks like a token.
+- A code inside a masked secret is removed with it.
+- `Authorization` headers with an unknown scheme, or without one, are masked when the value looks like a token. In doubt it is masked, so some harmless values are too, for example a date, a path or `insufficient_scope`. Ordinary words such as `required.` or `role-based` stay.
+- Coloured text is masked like plain text. For example, `token: expired` was already masked in plain text, and now also with colour codes around it.
+- Quotes with backslashes in front of them, as in JSON inside a JSON string, are read as quotes. The mask replaces the text between them, and the quotes stay.
 - In a record, the lines after a `Cookie` header at the start of the text are kept. Before, they were replaced together with the cookie.
 - Masking is faster, for plain and for coloured text.

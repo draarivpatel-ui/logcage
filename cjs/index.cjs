@@ -807,21 +807,38 @@ function skipBlanks(text, index) {
   return cursor;
 }
 
-/** A quote at index. In JSON text inside a string it has backslashes in front; level counts them. */
-function openingQuote(text, index) {
+function skipBackslashes(text, index) {
   let cursor = index;
   while (text.charCodeAt(cursor) === 92) cursor += 1;
+  return cursor;
+}
+
+/** A quote at index. In JSON text inside a string it has backslashes in front; level counts them. */
+function openingQuote(text, index) {
+  const cursor = skipBackslashes(text, index);
   const quote = text.charCodeAt(cursor);
   return isQuote(quote) ? { quote, level: cursor - index, valueStart: cursor + 1 } : null;
 }
 
-/** Where a quoted value ends, and where to go on. An unclosed value ends with its line. */
+function lastWordStart(text, start, end) {
+  let index = end;
+  while (index > start && isTokenCharacter(text.charCodeAt(index - 1))) index -= 1;
+  return index;
+}
+
+/** Where to go on behind a closing quote. If a colon or equals sign follows, the last word in the quotes is a key name, so read it again. */
+function resumeAfterQuote(text, start, end, quoteIndex) {
+  if (!isAssignment(text.charCodeAt(skipBlanks(text, quoteIndex + 1)))) return quoteIndex + 1;
+  return lastWordStart(text, start, end);
+}
+
+/** Where a quoted value ends, and where to go on. An unclosed value ends with its line, or at a quote of the text around it. */
 function quotedValueEnd(text, start, { quote, level }) {
   let index = start;
   while (index < text.length) {
     const code = text.charCodeAt(index);
     if (code === 10 || code === 13) return { end: index, resume: index };
-    if (code === quote) return { end: index, resume: index + 1 };
+    if (code === quote) return { end: index, resume: resumeAfterQuote(text, start, index, index) };
     if (code !== 92) {
       index += 1;
       continue;
@@ -830,8 +847,8 @@ function quotedValueEnd(text, start, { quote, level }) {
     while (text.charCodeAt(index) === 92) index += 1;
     const run = index - runStart;
     if (text.charCodeAt(index) === quote) {
-      if (run < level) return { end: runStart, resume: index + 1 };
-      if (run % (2 * (level + 1)) === level) return { end: index - level, resume: index + 1 };
+      if (run < level) return { end: runStart, resume: resumeAfterQuote(text, start, runStart, index) };
+      if (run % (2 * (level + 1)) === level) return { end: index - level, resume: resumeAfterQuote(text, start, index - level, index) };
       index += 1;
     } else if (run % 2 === 1) {
       index += 1;
@@ -889,9 +906,9 @@ function findAuthSchemeTokens(text) {
   return spans;
 }
 
-const AUTH_HEADER_RE = /(?<![A-Za-z0-9])authorization(?:\\*["'])?\]?[ \t]*(?:=>|:=|[:=])[ \t]*[[(]?(?:[bu]{1,2}(?=\\*["']))?/gi;
+const AUTH_HEADER_RE = /(?<![A-Za-z0-9])authorization(?:\\*["'])?\]?[ \t]*(?:=>|:=|[:=])[ \t]*([[(]?(?:[bu]{1,2}(?=\\*["']))?)/gi;
 const AUTH_SCHEME_RE = /^([A-Za-z][A-Za-z0-9-]*)[ \t]+/;
-const AUTH_CREDENTIAL_RE = /^[^\s"',;\\]+/;
+const AUTH_CREDENTIAL_RE = /[^\s"',;\\]+/y;
 const AUTH_QUOTED_PARAMETER_RE = /^[A-Za-z0-9_-]+[ \t]*=[ \t]*\\*["']/;
 const AUTH_TOKEN_SCHEMES = new Set([
   'token', 'apikey', 'api-key', 'key', 'jwt', 'dpop', 'negotiate', 'ntlm', 'hmac', 'bot',
@@ -922,42 +939,173 @@ function headerValueEnd(text, start) {
   return index;
 }
 
-/** Credentials in an Authorization or Proxy-Authorization header, for schemes other than Bearer and Basic. */
-function findAuthorizationHeaders(text) {
+// Words that are no credential although they hold a symbol: role-based, or a name in program code.
+const TWO_WORDS_RE = /^[A-Z]?[a-z]+-[A-Z]?[a-z]+$/;
+const LABEL_RE = /^[A-Za-z]+(?:[_-][A-Za-z]+)*:$/;
+const CODE_NAME_RE = /^[A-Za-z_]+(?:\??\.[A-Za-z_]+)+$/;
+const CODE_WORD_RE = /(?:^|\.)(?:req|request|res|response|headers?|config|options|env|ctx|context|event|process|this|self)(?:\??\.|$)/;
+
+function isClosingPunctuation(code) {
+  return code === 33 || code === 40 || code === 41 || code === 44 || code === 46 || code === 58 || code === 59 || code === 63 ||
+    code === 91 || code === 93 || code === 123 || code === 125;
+}
+
+/** Stricter than looksLikeTokenShape, for a value that follows the header name. Everything unclear counts as a credential. */
+function looksLikeCredential(text, start, stop) {
+  const token = text.slice(start, stop);
+  if (!looksLikeTokenShape(token)) return false;
+  let end = token.length;
+  while (end > 0 && isClosingPunctuation(token.charCodeAt(end - 1))) end -= 1;
+  if (end > 64) return true;
+  const word = token.slice(0, end);
+  if (isSecretName(word) && isAssignment(text.charCodeAt(skipBlanks(text, stop)))) return false;
+  if (CODE_NAME_RE.test(word) && CODE_WORD_RE.test(word)) return false;
+  return word.length >= 24 || !(/^[A-Za-z]*$/.test(word) || TWO_WORDS_RE.test(word));
+}
+
+/** A name that findGenericKeyValues knows, also behind a prefix such as x-. Anything but letters makes it unclear. */
+function isSecretName(word) {
+  if (word.length > 24 || !/^[A-Za-z_-]+$/.test(word)) return false;
+  for (let index = 0; index !== -1 && index < word.length; index = word.indexOf('-', index) + 1 || -1) {
+    const match = matchGenericSecretKey(word, index);
+    if (match !== null && match.end === word.length) return true;
+  }
+  return false;
+}
+
+/** The end of the credential at index, or -1. */
+function credentialEnd(text, index, end) {
+  AUTH_CREDENTIAL_RE.lastIndex = index;
+  return index < end && AUTH_CREDENTIAL_RE.test(text) ? Math.min(AUTH_CREDENTIAL_RE.lastIndex, end) : -1;
+}
+
+/** Says if a word between start and end looks like a credential. */
+function hasCredential(text, start, end) {
+  for (let index = start; index < end; index += 1) {
+    const stop = credentialEnd(text, index, end);
+    if (stop === -1) continue;
+    if (looksLikeCredential(text, index, stop)) return true;
+    index = stop;
+  }
+  return false;
+}
+
+/** One or more earlier masks with nothing but punctuation behind them. */
+function isMasked(text, index, end, replacement) {
+  if (!text.startsWith(replacement, index)) return false;
+  let cursor = index;
+  while (cursor < end) {
+    if (text.startsWith(replacement, cursor)) cursor += replacement.length;
+    else if (isClosingPunctuation(text.charCodeAt(cursor))) cursor += 1;
+    else break;
+  }
+  return credentialEnd(text, cursor, end) === -1;
+}
+
+/**
+ * Credentials in an Authorization or Proxy-Authorization header, for schemes other than Bearer and Basic.
+ * The spans can overlap with those of other detectors, for example when a key name follows the header name.
+ */
+function findAuthorizationHeaders(text, replacement) {
   const spans = [];
   let covered = 0;
+  // More than one header can stand in a line, so these are looked up once and kept until they are passed.
+  let lineEnd = -1;
+  let nextEquals = -1;
+  // Note the credential at index, if there is one. Signs and names in front of it are passed over.
+  // In a row of names, a later header leads to the same place as the first one, so the row is walked once.
+  let walkedFrom = 0;
+  let walkedTo = -1;
+  let walkedResult = false;
+  // The last masked word. It can hold more header names.
+  let maskedFrom = 0;
+  let maskedTo = -1;
+  const take = (index, end, isKnownScheme) => {
+    if (!isKnownScheme && index >= walkedFrom && index <= walkedTo) return walkedResult;
+    let start = index;
+    const finish = (result) => {
+      if (!isKnownScheme) {
+        walkedFrom = index;
+        walkedTo = start;
+        walkedResult = result;
+      }
+      return result;
+    };
+    let stop = -1;
+    while (!isMasked(text, start, end, replacement)) {
+      if (start >= maskedFrom && start < maskedTo) return finish(true);
+      // The end of a word is looked up once, however many signs and names it holds.
+      if (start >= stop) stop = credentialEnd(text, start, end);
+      if (stop === -1) return finish(false);
+      const key = matchGenericSecretKey(text, start);
+      if (isAssignment(text.charCodeAt(start))) {
+        start += text.charCodeAt(start + 1) === 62 ? 2 : 1;
+      } else if (key !== null && key.end < stop && isAssignment(text.charCodeAt(key.end))) {
+        start = key.end;
+      } else if (!isKnownScheme && stop - start <= 24 && LABEL_RE.test(text.slice(start, stop))) {
+        start = stop;
+      } else {
+        if (!isKnownScheme && !looksLikeCredential(text, start, stop)) return finish(false);
+        spans.push([start, stop]);
+        maskedFrom = start;
+        maskedTo = stop;
+        return finish(true);
+      }
+      if (start >= stop) start = skipBlanks(text, start);
+    }
+    return finish(true);
+  };
   for (const match of text.matchAll(AUTH_HEADER_RE)) {
     if (match.index < covered) continue;
     let start = match.index + match[0].length;
+    if (text.startsWith(replacement, start - match[1].length)) start -= match[1].length;
     const opening = openingQuote(text, start);
     if (opening) start = opening.valueStart;
-    const end = opening ? quotedValueEnd(text, start, opening).end : headerValueEnd(text, start);
-    covered = end;
+    if (!opening && start >= lineEnd) lineEnd = headerValueEnd(text, start);
+    const { end, resume } = opening ? quotedValueEnd(text, start, opening) : { end: lineEnd, resume: 0 };
+    if (opening) covered = resume;
     const value = text.slice(start, end);
     const scheme = AUTH_SCHEME_RE.exec(value);
     const name = scheme ? scheme[1].toLowerCase() : '';
     const rest = scheme ? value.slice(scheme[0].length) : '';
     const restStart = end - rest.length;
-    if (name === 'bearer' || name === 'basic') {
-      if (opening && rest.length > 0) spans.push(restStart, end);
+    const isKnownScheme = AUTH_TOKEN_SCHEMES.has(name) || AUTH_PARAMETER_SCHEMES.has(name);
+    if (opening && rest.length > 0 && (isKnownScheme || name === 'bearer' || name === 'basic')) {
+      spans.push([restStart, end]);
       continue;
     }
+    if (name === 'bearer' || name === 'basic') continue;
     // Digest and similar schemes carry a list of parameters up to the end of the value.
-    if ((AUTH_PARAMETER_SCHEMES.has(name) && rest.includes('=')) || AUTH_QUOTED_PARAMETER_RE.test(rest)) {
-      spans.push(restStart, end);
+    if (AUTH_PARAMETER_SCHEMES.has(name) && nextEquals < restStart) {
+      nextEquals = text.indexOf('=', restStart);
+      if (nextEquals === -1) nextEquals = text.length;
+    }
+    if ((AUTH_PARAMETER_SCHEMES.has(name) && nextEquals < end) || AUTH_QUOTED_PARAMETER_RE.test(rest)) {
+      spans.push([restStart, end]);
+      covered = end;
       continue;
     }
-    let credential = AUTH_CREDENTIAL_RE.exec(rest);
-    if (credential && (AUTH_TOKEN_SCHEMES.has(name) || looksLikeTokenShape(credential[0]))) {
-      spans.push(restStart, restStart + credential[0].length);
+    // A quoted value of more than one word that holds a credential goes as a whole.
+    const isUnclearScheme = scheme && !isKnownScheme && looksLikeCredential(text, start, start + scheme[1].length);
+    if (opening && isUnclearScheme) {
+      spans.push([start, end]);
+      continue;
+    }
+    if (opening && scheme && hasCredential(text, restStart, end)) {
+      spans.push([restStart, end]);
+      continue;
+    }
+    if (scheme && take(restStart, end, AUTH_TOKEN_SCHEMES.has(name))) {
+      // What stands in the place of the scheme can be a credential too.
+      if (isUnclearScheme) spans.push([start, start + scheme[1].length]);
       continue;
     }
     if (!scheme && opening) {
-      if (end > start) spans.push(start, end);
+      const isKey = resume < end && isSecretName(value);
+      if (end > start && !isKey) spans.push([start, end]);
       continue;
     }
-    credential = AUTH_CREDENTIAL_RE.exec(value);
-    if (credential && looksLikeTokenShape(credential[0])) spans.push(start, start + credential[0].length);
+    if (!AUTH_PARAMETER_SCHEMES.has(name)) take(start, end, false);
   }
   return spans;
 }
@@ -1001,18 +1149,23 @@ function findCookieHeaders(text, replacement) {
     cursor = skipBlanks(text, cursor + 1);
     const opening = nameQuote ? openingQuote(text, cursor) : null;
     let valueEnd = cursor;
+    let resume = 0;
     if (opening) {
       cursor = opening.valueStart;
-      valueEnd = quotedValueEnd(text, cursor, opening).end;
+      ({ end: valueEnd, resume } = quotedValueEnd(text, cursor, opening));
     } else if (isMaskedLine(text, cursor, replacement)) {
       valueEnd = cursor + replacement.length;
     } else {
       while (valueEnd < text.length && text.charCodeAt(valueEnd) !== 10 && text.charCodeAt(valueEnd) !== 13) valueEnd += 1;
     }
     spans.push(cursor, valueEnd);
-    index = valueEnd;
+    index = resume || valueEnd;
   }
   return spans;
+}
+
+function isAssignment(code) {
+  return code === 58 || code === 61;
 }
 
 function isKeySeparator(code) {
@@ -1039,7 +1192,7 @@ function matchGenericSecretKey(text, index) {
   return null;
 }
 
-function findGenericKeyValues(text) {
+function findGenericKeyValues(text, replacement) {
   const spans = [];
   let index = 0;
   let separatorEnd = 0;
@@ -1063,7 +1216,7 @@ function findGenericKeyValues(text) {
     }
     const keyQuote = openingQuote(text, keyMatch.end);
     let cursor = skipBlanks(text, keyQuote ? keyQuote.valueStart : keyMatch.end);
-    if (text.charCodeAt(cursor) !== 58 && text.charCodeAt(cursor) !== 61) {
+    if (!isAssignment(text.charCodeAt(cursor))) {
       index += 1;
       continue;
     }
@@ -1083,9 +1236,12 @@ function findGenericKeyValues(text) {
 
     let valueEnd = cursor;
     while (valueEnd < text.length && !isValueDelimiter(text.charCodeAt(valueEnd))) valueEnd += 1;
+    // The backslashes behind an earlier mask belong to the quote that follows.
+    if (isQuote(text.charCodeAt(valueEnd)) && text.startsWith(replacement, cursor) && skipBackslashes(text, cursor + replacement.length) === valueEnd) valueEnd = cursor + replacement.length;
     if (valueEnd > cursor) {
       spans.push(cursor, valueEnd);
-      index = valueEnd;
+      // The value can be a key name with a value of its own: token: password: x
+      index = isAssignment(text.charCodeAt(valueEnd - 1)) ? lastWordStart(text, cursor, valueEnd - 1) : valueEnd;
     } else {
       index += 1;
     }
@@ -1327,7 +1483,7 @@ function buildView(text, reading) {
       return;
     }
     separate();
-    drop(bodyStart);
+    drop(Math.min(end, Math.max(bodyStart, matchEnd(STRING_PARAMETER_RE, text, bodyStart))));
     payloadEnd = Math.max(payloadEnd, end);
   };
   const dropCode = (bodyStart) => {
@@ -1460,8 +1616,9 @@ function addBoundaryHints(view, cfg) {
 }
 
 function detectionViews(text, cfg) {
-  if (!VIEW_NEEDED_RE.test(text)) return [];
   const views = [];
+  if (!VIEW_NEEDED_RE.test(text)) return { views, hasCodes: false };
+  let hasCodes = false;
   const add = (view) => {
     if (view.text !== text && !views.some((other) => other.text === view.text)) views.push(view);
   };
@@ -1470,8 +1627,9 @@ function detectionViews(text, cfg) {
     add(view);
     add(addBoundaryHints(view, cfg));
     if (!view.removed) break;
+    hasCodes = true;
   }
-  return views;
+  return { views, hasCodes };
 }
 
 /** Where a match in a view is in the original text. */
@@ -1522,6 +1680,18 @@ function replaceSpans(doc, spans, replacement) {
   doc.text = output;
 }
 
+/**
+ * Matches that must not depend on runDetectors. There a mask can cover a key name, and the next
+ * detector then no longer finds the value behind it. Here every detector reads the same text.
+ */
+function findNamedValues(text, replacement) {
+  const hits = findAuthorizationHeaders(text, replacement);
+  for (const spans of [findGenericKeyValues(text, replacement), findCookieHeaders(text, replacement)]) {
+    for (let i = 0; i < spans.length; i += 2) if (spans[i + 1] > spans[i]) hits.push([spans[i], spans[i + 1]]);
+  }
+  return hits;
+}
+
 function mergeHits(hits) {
   const merged = [];
   for (const [start, end] of [...hits].sort((a, b) => a[0] - b[0] || b[1] - a[1])) {
@@ -1541,9 +1711,8 @@ function runDetectors(doc, extraSecrets, cfg) {
   apply(findPemBlocks);
   apply(findUrlCredentials);
   apply(findAuthSchemeTokens);
-  apply(findAuthorizationHeaders);
   apply((text) => findCookieHeaders(text, replacement));
-  apply(findGenericKeyValues);
+  apply((text) => findGenericKeyValues(text, replacement));
   apply((text) => findPattern(text, JWT_RE));
   for (const pattern of VENDOR_TOKEN_PATTERNS) apply((text) => findPattern(text, pattern));
   apply((text) => findExtraSecrets(text, extraSecrets, 1).flat());
@@ -1585,10 +1754,12 @@ function terminalCodes(text) {
  */
 function redactSecretsCore(text, cfg, withoutCodes = false) {
   const codes = withoutCodes ? terminalCodes(text) : [];
-  const views = detectionViews(text, cfg);
+  const { views, hasCodes } = detectionViews(text, cfg);
   const extraSecrets = visibleSecrets(cfg);
   const doc = { text, length: text.length, starts: null, ends: null, hits: [] };
-  if (views.length > 0 || extraSecrets.length > 0) {
+  // If the text holds codes, only the views count here, so no code is part of a header value.
+  const named = hasCodes ? [] : findNamedValues(text, cfg.replacement);
+  if (views.length > 0 || extraSecrets.length > 0 || named.length > 0) {
     doc.starts = new Int32Array(text.length);
     doc.ends = new Int32Array(text.length);
     for (let i = 0; i < text.length; i += 1) {
@@ -1597,11 +1768,12 @@ function redactSecretsCore(text, cfg, withoutCodes = false) {
     }
   }
   // A detector can replace a part of a short caller secret, so note where they all are first.
-  const found = findExtraSecrets(text, extraSecrets, 1);
+  const found = findExtraSecrets(text, extraSecrets, 1).concat(named);
   runDetectors(doc, extraSecrets, cfg);
   for (const view of views) {
     const viewDoc = { text: view.text, length: text.length, starts: view.starts, ends: view.ends, hits: [] };
-    const exact = findExtraSecrets(view.text, extraSecrets, 1).map(([start, end]) => originalSpan(viewDoc, start, end));
+    const exact = findExtraSecrets(view.text, extraSecrets, 1).concat(findNamedValues(view.text, cfg.replacement))
+      .map(([start, end]) => originalSpan(viewDoc, start, end));
     runDetectors(viewDoc, extraSecrets, cfg);
     for (const hit of [exact, viewDoc.hits].flat()) if (hit[1] > hit[0]) found.push(hit);
   }
