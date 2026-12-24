@@ -11,7 +11,7 @@ In these cases a secret could stay readable. Look again at logs that hold one of
 - An `Authorization` header with the credential in quotes behind the scheme, for example `Authorization: Token "..."`, or in brackets behind `Bearer`.
 - A `Bearer` or `Basic` token that holds a sign such as `|`, for example `Bearer 12|...` as Laravel Sanctum makes them.
 - An `Authorization` header with a name in front of the credential, for example `Authorization: Token user: ...`. Only the name was masked.
-- An `Authorization` header that goes on in the next line, when that line starts with a blank: a credential behind a known scheme, and the parameters of `Digest` and similar schemes.
+- An `Authorization` header that goes on in the next line, when that line starts with a blank and the line before ends with the scheme: a credential behind a known scheme, and the parameters of `Digest` and similar schemes.
 - A value in quotes on the line below its key name.
 - A value in quotes behind the signs of other languages: `"password"=>"..."` (Ruby, PHP), `password := "..."` (Go), `b'password': b'...'` (Python), a list such as `"password": ["..."]`, and `"Cookie"=>"..."`. Also `[password] => ...`.
 - The key names `pwd`, `access_key`, `session_key`, `encryption_key`, `csrf_token` and `xsrf_token` in text. In records they were already covered.
@@ -24,7 +24,7 @@ In these cases a secret could stay readable. Look again at logs that hold one of
 - The detectors of 1.0.2 are unchanged. The new ones run beside them and only add masks.
 - Masking a text a second time with the default mask changes nothing.
 - `Authorization: [...]` gives `Authorization: [REDACTED]`, without a doubled bracket.
-- Lines that hold a secret take about three times as long as before, because they are read again after masking. Other lines take about as long as before.
+- Lines that hold a secret take two to four times as long as before, because they are read again after masking. Other lines take about as long as before.
 
 ## 1.0.2 - 2026-12-24
 
