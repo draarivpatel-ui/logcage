@@ -13,7 +13,7 @@ for (const [name, unit, first = ''] of [
   ['headers in one word', 'authorization='], ['key names without a value', 'token: '], ['quoted headers in one line', 'authorization="x" '],
   ['quoted key names', 'password\\":\\"token":'], ['names in a header', 'a=', 'authorization: Token '], ['names in a row', 'a1b2c3d4: ', 'authorization: Token '],
   ['quoted credentials in a header', 'authorization: Token \'a" '], ['headers with names', 'authorization: ab = '], ['open brackets in a header', 'authorization: ['],
-  ['signs in a Bearer token', 'a!', 'Bearer '], ['encoded signs', 'token%3Dx%26'], ['line breaks behind names', 'token:\\n'], ['folded parameters', 'a=b,\n ', 'authorization: Digest ']
+  ['signs in a Bearer token', 'a!', 'Bearer '], ['encoded signs', 'token%3Dx%26'], ['line breaks behind names', 'token:\\n'], ['longer names', 'a_token'], ['longer names in the shell form', '${a_token:-x}'], ['longer names with a placeholder', 'a_token=<b>'], ['longer names in a row', '_s_t_o_k_e_n'], ['folded parameters', 'a=b,\n ', 'authorization: Digest ']
 ]) {
   test('1 MB of ' + name + ' is read in linear time and hides no secret', () => {
     const input = first + unit.repeat(Math.ceil(SIZE / unit.length)).slice(0, SIZE) + ' ' + TOKEN;

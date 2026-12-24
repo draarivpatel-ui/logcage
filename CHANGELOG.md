@@ -14,6 +14,7 @@ In these cases a secret could stay readable. Look again at logs that hold one of
 - A value on the line below its key name or header name, a key name that is broken over two lines, and a terminal code that is cut off right in front of `:` or `=`. A word on the next line is only masked when it looks like a credential or is in quotes, and is not a field of its own. Parameters of `Digest` and similar schemes are masked over all their lines.
 - A value behind the signs of other languages: `"password"=>"..."` (Ruby, PHP), `password := "..."` (Go), `[password] => ...`, `token == "..."`, `b'password': b'...'` (Python) and a list such as `"password": ["..."]`. Only a part of the sign was masked. The same for `"Cookie"=>"..."`.
 - The key names `pwd`, `access_key`, `session_key`, `encryption_key`, `csrf_token` and `xsrf_token` in text. In records they were already covered. `PWD=/home/bob` is a folder and stays.
+- Longer names that end in a key name behind `_`, for example `DB_PASSWORD=...` and `STRIPE_API_KEY: ...`, in text, and behind any separator in records. The end counts, so `next_page_token` is masked and `TOKEN_COUNT` is not.
 - Text that is percent-encoded, for example an address inside another address: `?next=https%3A%2F%2Fa.test%2F%3Ftoken%3D...`.
 - GitLab (`glpat-`), DigitalOcean (`dop_v1_`) and Telegram bot tokens.
 

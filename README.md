@@ -14,7 +14,7 @@ Zero-dependency CWE-117 log injection, terminal escape sanitization and automati
 - **Secret masking.** Authorization tokens, cookies, URL userinfo, JWTs, PEM private key blocks, common vendor token shapes and caller-supplied secrets are replaced with `[REDACTED]`.
 - **Structured defense.** Sensitive keys are redacted, dangerous object keys are omitted, circular references are bounded, and depth, key, array and node limits are enforced.
 
-**Tests:** 917 passing with `npm test` (Node 18+).
+**Tests:** 923 passing with `npm test` (Node 18+).
 
 ## Install
 
@@ -109,7 +109,7 @@ Built-in detectors cover:
 - Three-part JSON Web Tokens with a JSON-looking `eyJ` header segment.
 - `-----BEGIN ... PRIVATE KEY-----` blocks. A complete block is replaced through its matching END marker; an unterminated block is replaced through end of input.
 - Common AWS access key id, GitHub, GitLab, Stripe, Slack, OpenAI, Anthropic, npm, PyPI, Google API, DigitalOcean and Telegram bot token shapes.
-- Common key-value forms such as `password=...`, `api_key: ...`, `accessToken=...` and JSON-style `"client_secret":"..."`, also when the JSON is itself inside a JSON string (`\"client_secret\":\"...\"`). The forms are also found in percent-encoded text, such as `token%3D...` in an address. The name must stand on its own, so `DB_PASSWORD=...` is not covered. Pass such values in `extraSecrets`.
+- Common key-value forms such as `password=...`, `api_key: ...`, `accessToken=...` and JSON-style `"client_secret":"..."`, also when the JSON is itself inside a JSON string (`\"client_secret\":\"...\"`). The forms are also found in percent-encoded text, such as `token%3D...` in an address. A longer name that ends in one of these names behind `_` or `-` is covered too, for example `DB_PASSWORD=...` or `stripe-api-key: ...`, but also `next_page_token`. Names such as `TOKEN_COUNT` and `max_tokens` are not.
 
 Options:
 
@@ -130,7 +130,7 @@ PII detectors are conservative:
 
 Deeply copies an untrusted structured log value into JSON-compatible data without mutating the input. Plain object outputs have a null prototype. Keys are sanitized and redacted with the same string pipeline as values. `__proto__`, `constructor` and `prototype` keys are omitted case-insensitively before output object creation.
 
-Sensitive values are redacted by key name before their value is read. Built-in normalized key names include password, passwd, secret, token, API key, authorization, cookie, Set-Cookie, private key, access token, refresh token, client secret, session id, SSN and credit card forms. Matching is case-insensitive and ignores underscores, hyphens, dots, spaces and tabs. Add names with `sensitiveKeys` and exact structural locations with `redactPaths`. Array and Set items use their position as a segment, and Map entries use `key` and `value`. An error's `stack` repeats its `message`, so name both to hide the text. These error fields follow `redactPaths`, not `sensitiveKeys`.
+Sensitive values are redacted by key name before their value is read. Built-in normalized key names include password, passwd, secret, token, API key, authorization, cookie, Set-Cookie, private key, access token, refresh token, client secret, session id, SSN and credit card forms. Matching is case-insensitive and ignores underscores, hyphens, dots, spaces and tabs. A key that ends in a built-in name behind one of these signs is redacted too, for example `db_password`, but also `next_page_token` and `is_secret`. Add names with `sensitiveKeys`, which match only as a whole, and exact structural locations with `redactPaths`. Array and Set items use their position as a segment, and Map entries use `key` and `value`. An error's `stack` repeats its `message`, so name both to hide the text. These error fields follow `redactPaths`, not `sensitiveKeys`.
 
 Type handling:
 

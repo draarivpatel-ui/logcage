@@ -1334,6 +1334,14 @@ const NEXT_ITEM_RE = /[ \t]*,[ \t]*(?:[bBuUrRfF]{1,2})?(?=\\*["'])/y;
 
 const FOLDER_RE = /[\\/~]|[A-Za-z]:[\\/]/y;
 
+/** A list, an object or <a placeholder>. A secret can start with a bracket too. */
+function isPlaceholder(text, start, end) {
+  if (!'[({<'.includes(text.charAt(start))) return false;
+  let stop = end;
+  while (stop > start && '])}>'.includes(text[stop - 1])) stop -= 1;
+  return !looksLikeCredential(text, start + 1, stop);
+}
+
 function findGenericKeyValues(text, replacement) {
   const spans = [];
   let index = 0;
@@ -1352,7 +1360,9 @@ function findGenericKeyValues(text, replacement) {
     } else {
       keyMatch = matchGenericSecretKey(text, index);
     }
-    if (!keyMatch || !isAsciiWordBoundaryBefore(text, index)) {
+    // A key name behind a separator ends a longer name, as in DB_PASSWORD.
+    const isLonger = keyMatch && !isAsciiWordBoundaryBefore(text, index);
+    if (!keyMatch || (isLonger && (text.charCodeAt(index - 1) !== 95 || isKeySeparator(text.charCodeAt(index))))) {
       index += 1;
       continue;
     }
@@ -1392,8 +1402,14 @@ function findGenericKeyValues(text, replacement) {
       continue;
     }
 
+    // The shell form ${DB_PASSWORD:-x} ends at its bracket.
+    const inShellForm = isLonger && text.startsWith('${', lastWordStart(text, 0, index) - 2);
     let valueEnd = cursor;
-    while (valueEnd < text.length && !isValueDelimiter(text.charCodeAt(valueEnd))) valueEnd += 1;
+    while (valueEnd < text.length && !isValueDelimiter(text.charCodeAt(valueEnd)) && !(inShellForm && text.charCodeAt(valueEnd) === 125)) valueEnd += 1;
+    if (isLonger && isPlaceholder(text, cursor, valueEnd)) {
+      index = keyMatch.end;
+      continue;
+    }
     // The backslashes behind an earlier mask belong to the quote that follows.
     if (isQuote(text.charCodeAt(valueEnd)) && text.startsWith(replacement, cursor) && skipBackslashes(text, cursor + replacement.length) === valueEnd) valueEnd = cursor + replacement.length;
     if (valueEnd > cursor) {
@@ -2034,6 +2050,22 @@ function visibleKeyName(key) {
   return VIEW_NEEDED_RE.test(key) ? normalizeKeyName(buildView(key, READING.WHOLE).text) : normalizeKeyName(key);
 }
 
+/** Whether the last parts of a longer name are a built-in key name, as in db_password. */
+function endsInSensitiveName(key) {
+  const parts = key.split(/[-_. \t]+/).map(normalizeKeyName).filter((part) => part !== '');
+  // No built-in name has more parts than the longest one has letters.
+  for (let i = Math.max(1, parts.length - 18); i < parts.length; i += 1) {
+    if (BUILTIN_SENSITIVE_KEYS.has(parts.slice(i).join(''))) return true;
+  }
+  return false;
+}
+
+/** The names a key can have: as given, as shown in the output, and as a reader sees it. */
+function isSensitiveKey(rawKey, safeKey, cfg) {
+  const visibleKey = VIEW_NEEDED_RE.test(rawKey) ? buildView(rawKey, READING.WHOLE).text : rawKey;
+  return [...new Set([rawKey, safeKey, visibleKey])].some((key) => cfg.sensitiveKeys.has(normalizeKeyName(key)) || endsInSensitiveName(key));
+}
+
 function normalizeObjectPathSegment(key) {
   return normalizeKeyName(key);
 }
@@ -2194,9 +2226,7 @@ function sanitizeMapValue(value, depth, path, state, cfg) {
     const safeEntryKey = sanitizeValue(entry[0], depth + 1, path.concat('key'), state, cfg);
     let keySensitive = false;
     if (typeof entry[0] === 'string') {
-      const rawSegment = normalizeObjectPathSegment(entry[0]);
-      const safeSegment = typeof safeEntryKey === 'string' ? normalizeObjectPathSegment(safeEntryKey) : '';
-      keySensitive = cfg.sensitiveKeys.has(rawSegment) || cfg.sensitiveKeys.has(safeSegment) || cfg.sensitiveKeys.has(visibleKeyName(entry[0]));
+      keySensitive = isSensitiveKey(entry[0], typeof safeEntryKey === 'string' ? safeEntryKey : '', cfg);
     }
     output.push([
       safeEntryKey,
@@ -2239,9 +2269,8 @@ function copyEnumerableProperties(value, output, depth, path, state, cfg, skippe
     if (skippedSegments !== undefined && (skippedSegments.has(keyText) || skippedSegments.has(safeKey))) continue;
     const childPath = path.concat(safeSegment);
     const visibleSegment = visibleKeyName(keyText);
-    const sensitive = [...new Set([rawSegment, safeSegment, visibleSegment])].some((segment) => (
-      cfg.sensitiveKeys.has(segment) || pathIsRedacted(path.concat(segment), cfg)
-    ));
+    const sensitive = isSensitiveKey(keyText, safeKey, cfg) ||
+      [...new Set([rawSegment, safeSegment, visibleSegment])].some((segment) => pathIsRedacted(path.concat(segment), cfg));
     let child;
     if (sensitive) {
       child = cfg.replacement;

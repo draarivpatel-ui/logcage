@@ -96,6 +96,40 @@ for (const [label, module] of MODULES) {
     for (const input of ['12:34:56', '1234567890: a sentence', 'id 12345678:' + 'a'.repeat(29)]) assert.equal(module.redactSecrets(input), input);
   });
 
+  test(label + ' knows a longer name that ends in a key name', () => {
+    for (const key of ['DB_PASSWORD', 'AWS_SECRET_ACCESS_KEY', 'stripe-api-key', 'MY_AWS_SECRET_ACCESS_KEY', 'next_page_token', 'user__passwd', 'app_session_id']) {
+      check(module, [
+        [key + '=' + V + ' x', key + '=' + R + ' x'],
+        [key + ': "' + V + ' x"', key + ': "' + R + '"'],
+        ['{"' + key + '":"' + V + ' x","n":1}', '{"' + key + '":"' + R + '","n":1}'],
+        ['{\\"' + key + '\\":\\"' + V + ' x\\"}', '{\\"' + key + '\\":\\"' + R + '\\"}'],
+        ['GET /cb?a=1&' + key + '=' + V + '&b=2', 'GET /cb?a=1&' + key + '=' + R + '&b=2'],
+        ['x\\n' + key + '=' + V, 'x\\n' + key + '=' + R],
+        ['u=%3F' + key + '%3D' + V + '&b=2', 'u=%3F' + key + '%3D' + R + '&b=2']
+      ]);
+      assert.equal(module.redactSecrets('\x1b[32m' + key + '\x1b[0m=' + V), '\x1b[32m' + key + '\x1b[0m=' + R);
+      assert.equal(module.sanitizeLogRecord({ [key]: V })[key], R);
+      assert.equal(module.sanitizeLogRecord(new Map([[key, V]]))[0][1], R);
+    }
+    for (const key of ['app.password', 'app password', 'x-authorization', 'my_set_cookie', 'db_\x1b[31mpassword']) {
+      assert.deepEqual(Object.values(module.sanitizeLogRecord({ [key]: V })), [R], key);
+    }
+    for (const key of ['PASSWORD_MIN_LENGTH', 'TOKEN_COUNT', 'max_tokens', 'tokens_used', 'mytoken', 'dbPassword', 'token_type', 'SECRET_NAME', 'cookie_consent']) {
+      assert.equal(module.redactSecrets(key + '=5'), key + '=5');
+      assert.equal(module.sanitizeLogRecord({ [key]: 5 })[key], 5);
+    }
+    check(module, [
+      ['DB_PASSWORD=(' + V + ') x', 'DB_PASSWORD=' + R + ' x'],
+      ['postgres://${PG_USER:-bob}:${PG_PASSWORD:-bob}@db/x', 'postgres://' + R + '@db/x'],
+      ['[ -z "${CI_TOKEN:-}" ]', '[ -z "${CI_TOKEN:' + R + '}" ]']
+    ]);
+    for (const input of ['DB_PASSWORD=<changeme>', 'MY_API_KEY={Your key here}', '"DB_PASSWORD": {"value": 1}', '"DB_TOKEN": [1, 2]', 'MY_API_KEY=<...> x']) {
+      assert.equal(module.redactSecrets(input), input);
+    }
+    const own = module.sanitizeLogRecord({ id: 1, user_id: 2 }, { sensitiveKeys: ['id'] });
+    assert.deepEqual([own.id, own.user_id], [R, 2]);
+  });
+
   test(label + ' finds a secret in percent-encoded text', () => {
     check(module, [
       ['GET /cb?u=https%3A%2F%2Fa.test%2F%3Ftoken%3D' + V + '%26b%3D1&c=2 HTTP/1.1', 'GET /cb?u=https%3A%2F%2Fa.test%2F%3Ftoken%3D' + R + '%26b%3D1&c=2 HTTP/1.1'],
