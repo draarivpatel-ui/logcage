@@ -2,25 +2,29 @@
 
 This project follows [Semantic Versioning](https://semver.org/). Versions before 1.0.2 are described in the commit history.
 
-## Unreleased
+## 1.0.3 - 2026-12-24
 
 ### Security
 
 In these cases a secret could stay readable. Look again at logs that hold one of them, and replace the secret:
 
 - An `Authorization` header with the credential in quotes behind the scheme, for example `Authorization: Token "..."`, or in brackets behind `Bearer`.
-- A `Bearer` or `Basic` token that holds a sign such as `|`, for example `Bearer 12|...` as Laravel Sanctum makes them. Only the part in front of the sign was masked.
-- An `Authorization` header with a name in front of the credential, for example `Authorization: Token user: ...`. The name was masked instead.
-- A value on the line below its key name or header name, a key name that is broken over two lines, and a terminal code that is cut off right in front of `:` or `=`. A word on the next line is only masked when it looks like a credential or is in quotes, and is not a field of its own. Parameters of `Digest` and similar schemes are masked over all their lines.
-- A value behind the signs of other languages: `"password"=>"..."` (Ruby, PHP), `password := "..."` (Go), `[password] => ...`, `token == "..."`, `b'password': b'...'` (Python) and a list such as `"password": ["..."]`. Only a part of the sign was masked. The same for `"Cookie"=>"..."`.
-- The key names `pwd`, `access_key`, `session_key`, `encryption_key`, `csrf_token` and `xsrf_token` in text. In records they were already covered. `PWD=/home/bob` is a folder and stays.
-- Longer names that end in a key name behind `_`, for example `DB_PASSWORD=...` and `STRIPE_API_KEY: ...`, in text, and behind any separator in records. The end counts, so `next_page_token` is masked and `TOKEN_COUNT` is not.
+- A `Bearer` or `Basic` token that holds a sign such as `|`, for example `Bearer 12|...` as Laravel Sanctum makes them.
+- An `Authorization` header with a name in front of the credential, for example `Authorization: Token user: ...`. Only the name was masked.
+- An `Authorization` header that goes on in the next line, when that line starts with a blank: a credential behind a known scheme, and the parameters of `Digest` and similar schemes.
+- A value in quotes on the line below its key name.
+- A value in quotes behind the signs of other languages: `"password"=>"..."` (Ruby, PHP), `password := "..."` (Go), `b'password': b'...'` (Python), a list such as `"password": ["..."]`, and `"Cookie"=>"..."`. Also `[password] => ...`.
+- The key names `pwd`, `access_key`, `session_key`, `encryption_key`, `csrf_token` and `xsrf_token` in text. In records they were already covered.
+- Longer names that end in a key name, for example `DB_PASSWORD=...` and `stripe-api-key: ...`, in text and in records. The end counts, so `next_page_token` is masked and `TOKEN_COUNT` is not.
 - Text that is percent-encoded, for example an address inside another address: `?next=https%3A%2F%2Fa.test%2F%3Ftoken%3D...`.
-- GitLab (`glpat-`), DigitalOcean (`dop_v1_`) and Telegram bot tokens.
+- GitLab (`glpat-`) and DigitalOcean (`dop_v1_`) tokens, and Telegram bot tokens of the form `123456789:AA...`.
 
 ### Changed
 
-- `Authorization: [...]` gives `Authorization: [REDACTED]`, without a doubled bracket. Round brackets around a value stay in pairs.
+- The detectors of 1.0.2 are unchanged. The new ones run beside them and only add masks.
+- Masking a text a second time with the default mask changes nothing.
+- `Authorization: [...]` gives `Authorization: [REDACTED]`, without a doubled bracket.
+- Lines that hold a secret take about three times as long as before, because they are read again after masking. Other lines take about as long as before.
 
 ## 1.0.2 - 2026-12-24
 
