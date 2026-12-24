@@ -58,6 +58,22 @@ for (const [label, module] of MODULES) {
     ]) assert.equal(module.redactSecrets(input), input);
   });
 
+  test(label + ' knows the signs of other languages', () => {
+    check(module, [
+      ['{"password"=>"' + V + '", "a"=>1}', '{"password"=>"' + R + '", "a"=>1}'],
+      ['{:password=>"' + V + ' x"}', '{:password=>"' + R + '"}'],
+      ['[password] => ' + V, '[password] => ' + R],
+      ['password := "' + V + ' x"', 'password := "' + R + '"'],
+      ['token == ' + V, 'token == ' + R],
+      ['token === "' + V + ' x"', 'token === "' + R + '"'],
+      ["{b'password': b'" + V + " x'}", "{b'password': b'" + R + "'}"],
+      ['{"password": ["' + V + '", "a b"], "n": 1}', '{"password": ["' + R + '", "' + R + '"], "n": 1}'],
+      ['{"Cookie"=>"sid=' + V + '; a=b", "n"=>1}', '{"Cookie"=>"' + R + '", "n"=>1}'],
+      ['{\\"password\\"=>\\"' + V + ' x\\"}', '{\\"password\\"=>\\"' + R + '\\"}']
+    ]);
+    for (const input of ['cookies => none set', 'a := b', 'x => y', 'tokens[0] => y', 'token: ', 'token =>']) assert.equal(module.redactSecrets(input), input);
+  });
+
   test(label + ' finds a value behind a line break', () => {
     for (const br of ['\n', '\r\n', '\\n', '\\r\\n', '\\t']) {
       check(module, [
@@ -65,10 +81,10 @@ for (const [label, module] of MODULES) {
         ['Authorization: ' + br + '"' + V + '"', 'Authorization: ' + br + '"' + R + '"'],
         ['Authorization' + br + ' = ' + V, 'Authorization' + br + ' = ' + R],
         ['"password"' + br + ': "' + V + ' x"', '"password"' + br + ': "' + R + '"'],
-        ['password' + br + ' := ' + V, null],
+        ['password' + br + ' := ' + V, 'password' + br + ' := ' + R],
         ['api_key: ' + br + '  "' + V + ' x"', 'api_key: ' + br + '  "' + R + '"'],
         ['api_key:' + br + '  ' + V + ' x', 'api_key:' + br + '  ' + R + ' x']
-      ].filter(([, expected]) => expected));
+      ]);
       for (const name of ['Token', 'Bearer', 'Basic', 'Custom Token']) {
         if (br === '\\t' || name.includes(' ')) continue;
         check(module, [['Authorization: ' + name + br + ' ' + V + ' x', 'Authorization: ' + name + br + ' ' + R + ' x']]);

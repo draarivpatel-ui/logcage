@@ -1242,11 +1242,12 @@ function findCookieHeaders(text, replacement) {
     const nameQuote = openingQuote(text, cursor);
     if (nameQuote) cursor = nameQuote.valueStart;
     cursor = skipToSign(text, cursor);
-    if (text.charCodeAt(cursor) !== 58) {
+    if (text.charCodeAt(cursor) !== 58 && !text.startsWith('=>', cursor)) {
       index += 1;
       continue;
     }
-    cursor = skipBlanks(text, cursor + 1);
+    cursor = skipBlanks(text, matchEnd(SIGN_RE, text, cursor));
+    if (nameQuote) cursor = Math.max(cursor, matchEnd(STRING_PREFIX_RE, text, cursor));
     // A header can go on in the next line, which then starts with a blank.
     const folded = matchEnd(FOLDED_COOKIE_RE, text, cursor);
     if (folded !== -1) cursor = folded;
@@ -1298,6 +1299,13 @@ function matchGenericSecretKey(text, index) {
   return null;
 }
 
+// The signs of a few languages: : = == === := =>
+const SIGN_RE = /=>|:=|={1,3}|:/y;
+// A letter in front of a quoted text: b'x' in Python.
+const STRING_PREFIX_RE = /[bBuUrRfF]{1,2}(?=\\*["'])/y;
+const LIST_START_RE = /[[(][ \t]*(?=(?:[bBuUrRfF]{1,2})?\\*["'])/y;
+const NEXT_ITEM_RE = /[ \t]*,[ \t]*(?:[bBuUrRfF]{1,2})?(?=\\*["'])/y;
+
 function findGenericKeyValues(text, replacement) {
   const spans = [];
   let index = 0;
@@ -1322,22 +1330,31 @@ function findGenericKeyValues(text, replacement) {
     }
     const keyQuote = openingQuote(text, keyMatch.end);
     let cursor = skipToSign(text, keyQuote ? keyQuote.valueStart : keyMatch.end);
+    // [password] => x
+    if (text.charCodeAt(cursor) === 93) cursor = skipBlanks(text, cursor + 1);
     if (!isAssignment(text.charCodeAt(cursor))) {
       index += 1;
       continue;
     }
-    cursor = skipBlanks(text, cursor + 1);
+    cursor = skipBlanks(text, matchEnd(SIGN_RE, text, cursor));
     const lineStart = nextLineValue(text, cursor);
     if (lineStart !== -1) cursor = lineStart;
+    const listStart = matchEnd(LIST_START_RE, text, cursor);
+    if (listStart !== -1) cursor = listStart;
+    cursor = Math.max(cursor, matchEnd(STRING_PREFIX_RE, text, cursor));
 
-    const opening = openingQuote(text, cursor);
+    let opening = openingQuote(text, cursor);
     if (opening) {
-      const { end, resume } = quotedValueEnd(text, opening.valueStart, opening);
-      if (end > opening.valueStart) {
-        spans.push(opening.valueStart, end);
-        index = resume;
-      } else {
-        index = opening.valueStart;
+      while (opening) {
+        const { end, resume } = quotedValueEnd(text, opening.valueStart, opening);
+        if (end > opening.valueStart) {
+          spans.push(opening.valueStart, end);
+          index = resume;
+        } else {
+          index = opening.valueStart;
+        }
+        const next = listStart !== -1 && resume > end ? matchEnd(NEXT_ITEM_RE, text, resume) : -1;
+        opening = next === -1 ? null : openingQuote(text, next);
       }
       continue;
     }

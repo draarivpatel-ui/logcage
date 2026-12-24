@@ -29,7 +29,7 @@ const KEYS_AFTER_HEADER = [
   ['Authorization: Bot token: ' + V, 'Authorization: Bot token: ' + R],
   ['Failed authorization: set-cookie: sid=' + V, 'Failed authorization: set-cookie: ' + R],
   ['headers: {authorization: "token": "' + V + '"}', 'headers: {authorization: "token": "' + R + '"}'],
-  ['authorization: ssn:=1 access_token = ' + V, 'authorization: ssn:[REDACTED] access_token = ' + R],
+  ['authorization: ssn:=1 access_token = ' + V, 'authorization: ssn:=[REDACTED] access_token = ' + R],
   ['authorization: Bearer token: ' + V, 'authorization: Bearer [REDACTED]: ' + R],
   ['Bearer client_secret: ' + V, 'Bearer [REDACTED]: ' + R],
   ['authorization => token => ' + V, null],
@@ -38,7 +38,7 @@ const KEYS_AFTER_HEADER = [
   ['secret="token": ' + V, 'secret="' + R + '": ' + R],
   ['{"Cookie\\":\\"a session_id\\"b-token":"' + V + '"}', null],
   ['token: password: ' + V, 'token: ' + R + ' ' + R],
-  ['passwd=>api_key: ' + V, 'passwd=' + R + ' ' + R],
+  ['passwd=>api_key: ' + V, 'passwd=>' + R + ' ' + R],
   ['Proxy-Authorization: Token api_key=' + V, null],
   ['authorization: Digest password="' + V + ' ' + V + '"', null],
   ['authorization="secret": \'' + V + '\'', null]
