@@ -807,6 +807,29 @@ function skipBlanks(text, index) {
   return cursor;
 }
 
+// A line break or tab between a name, its sign and its value, also when it is written out as text.
+const LINE_GAP_RE = /[ \t]*(?:\r\n?|\n|(?:\\+[rnt])+)[ \t]*/y;
+// A field of its own, for example the next header or the next line of YAML.
+const FIELD_RE = /(?:\\*["'])?[A-Za-z][\w.-]{0,64}(?:\\*["'])?[ \t]*(?::|=(?![=\s]|$))/y;
+
+/** Where a value on the next line starts, or -1. In doubt a word there is no value, because most lines stand for themselves. */
+function nextLineValue(text, index) {
+  const start = matchEnd(LINE_GAP_RE, text, index);
+  if (start === -1 || matchEnd(FIELD_RE, text, start) !== -1) return -1;
+  if (openingQuote(text, start)) return start;
+  const stop = credentialEnd(text, start, text.length);
+  return stop !== -1 && looksLikeCredential(text, start, stop) ? start : -1;
+}
+
+/** Blanks between a name and its sign, and at most one line break. */
+function skipToSign(text, index) {
+  const cursor = skipBlanks(text, index);
+  const code = text.charCodeAt(cursor);
+  if (code !== 10 && code !== 13 && code !== 92) return cursor;
+  const next = matchEnd(LINE_GAP_RE, text, cursor);
+  return next !== -1 && isAssignment(text.charCodeAt(next)) ? next : cursor;
+}
+
 function skipBackslashes(text, index) {
   let cursor = index;
   while (text.charCodeAt(cursor) === 92) cursor += 1;
@@ -908,8 +931,9 @@ function findAuthSchemeTokens(text) {
   return spans;
 }
 
-const AUTH_HEADER_RE = /(?<![A-Za-z0-9])authorization(?:\\*["'])?\]?[ \t]*(?:=>|:=|[:=])[ \t]*([[(]?(?:[bu]{1,2}(?=\\*["']))?)/gi;
+const AUTH_HEADER_RE = /(?<![A-Za-z0-9])authorization(?:\\*["'])?\]?[ \t]*(?:(?:\r\n?|\n|(?:\\+[rnt])+)[ \t]*)?(?:=>|:=|[:=])[ \t]*((?:\r\n?|\n|(?:\\+[rnt])+)[ \t]*)?([[(]?(?:[bu]{1,2}(?=\\*["']))?)/gi;
 const AUTH_SCHEME_RE = /^([A-Za-z][A-Za-z0-9-]*)[ \t]+/;
+const AUTH_LONE_SCHEME_RE = /^(?:bearer|basic|token|api-?key|key|jwt|dpop|negotiate|ntlm|bot)[ \t]*$/i;
 const AUTH_CREDENTIAL_RE = /[^\s"',;\\]+/y;
 // A name with a value behind it: id: x or id = x.
 const AUTH_NAME_RE = /[A-Za-z]{1,24}(?:[_-][A-Za-z]{1,24}){0,4}(?:[ \t]*[:=])+(?=[ \t]*[^\s,;:=])/y;
@@ -1116,7 +1140,8 @@ function findAuthorizationHeaders(text, replacement) {
   for (const match of text.matchAll(AUTH_HEADER_RE)) {
     if (match.index < covered) continue;
     let start = match.index + match[0].length;
-    bracketAt = start - match[1].length;
+    if (match[1] && matchEnd(FIELD_RE, text, start - match[2].length) !== -1) continue;
+    bracketAt = start - match[2].length;
     bracket = text[bracketAt] in CLOSING_BRACKET ? text[bracketAt] : '';
     if (text.startsWith(replacement, bracketAt)) start = bracketAt;
     const opening = openingQuote(text, start);
@@ -1130,6 +1155,15 @@ function findAuthorizationHeaders(text, replacement) {
     const rest = scheme ? value.slice(scheme[0].length) : '';
     const restStart = end - rest.length;
     const isKnownScheme = AUTH_TOKEN_SCHEMES.has(name) || AUTH_PARAMETER_SCHEMES.has(name);
+    if (rest.length === 0 && AUTH_LONE_SCHEME_RE.test(value)) {
+      const from = nextLineValue(text, end);
+      if (from !== -1) {
+        const quoted = openingQuote(text, from);
+        if (quoted) spans.push([quoted.valueStart, quotedValueEnd(text, quoted.valueStart, quoted).end]);
+        else spans.push([from, credentialEnd(text, from, text.length)]);
+        continue;
+      }
+    }
     if (opening && rest.length > 0 && (isKnownScheme || name === 'bearer' || name === 'basic')) {
       spans.push([restStart, end]);
       continue;
@@ -1174,6 +1208,8 @@ function findAuthorizationHeaders(text, replacement) {
   return spans;
 }
 
+const FOLDED_COOKIE_RE = /(?:\r\n?|\n)[ \t]+(?=[^\s=;,]{1,64}=)/y;
+
 function matchCookieHeaderName(text, index) {
   const first = text.charCodeAt(index) | 32;
   if (first !== 99 && first !== 115) return 0;
@@ -1205,12 +1241,15 @@ function findCookieHeaders(text, replacement) {
     }
     const nameQuote = openingQuote(text, cursor);
     if (nameQuote) cursor = nameQuote.valueStart;
-    cursor = skipBlanks(text, cursor);
+    cursor = skipToSign(text, cursor);
     if (text.charCodeAt(cursor) !== 58) {
       index += 1;
       continue;
     }
     cursor = skipBlanks(text, cursor + 1);
+    // A header can go on in the next line, which then starts with a blank.
+    const folded = matchEnd(FOLDED_COOKIE_RE, text, cursor);
+    if (folded !== -1) cursor = folded;
     const opening = nameQuote ? openingQuote(text, cursor) : null;
     let valueEnd = cursor;
     let resume = 0;
@@ -1246,6 +1285,9 @@ function matchGenericSecretKey(text, index) {
     let ki = 1;
     while (ki < canonical.length) {
       while (isKeySeparator(text.charCodeAt(ti))) ti += 1;
+      // A long line that was broken inside the name.
+      if (text.charCodeAt(ti) === 13) ti += 1;
+      if (text.charCodeAt(ti) === 10) ti += 1;
       // The names are lower case letters, and only a letter becomes one with this bit set.
       if ((text.charCodeAt(ti) | 32) !== canonical.charCodeAt(ki)) break;
       ti += 1;
@@ -1279,12 +1321,14 @@ function findGenericKeyValues(text, replacement) {
       continue;
     }
     const keyQuote = openingQuote(text, keyMatch.end);
-    let cursor = skipBlanks(text, keyQuote ? keyQuote.valueStart : keyMatch.end);
+    let cursor = skipToSign(text, keyQuote ? keyQuote.valueStart : keyMatch.end);
     if (!isAssignment(text.charCodeAt(cursor))) {
       index += 1;
       continue;
     }
     cursor = skipBlanks(text, cursor + 1);
+    const lineStart = nextLineValue(text, cursor);
+    if (lineStart !== -1) cursor = lineStart;
 
     const opening = openingQuote(text, cursor);
     if (opening) {
@@ -1550,6 +1594,12 @@ function buildView(text, reading) {
     drop(Math.min(end, Math.max(bodyStart, matchEnd(STRING_PARAMETER_RE, text, bodyStart))));
     payloadEnd = Math.max(payloadEnd, end);
   };
+  // Digits and semicolons, a sign such as ? at the start, and a colon between digits. Another sign belongs to the text.
+  const isParameter = (at, bodyStart) => {
+    const code = text.charCodeAt(at);
+    return isAsciiDigit(code) || code === 0x3b || (code >= 0x3c && code <= 0x3f && at === bodyStart) ||
+      (code === 0x3a && isAsciiDigit(text.charCodeAt(at + 1)));
+  };
   const dropCode = (bodyStart) => {
     const styleEnd = matchEnd(STYLE_CODE_RE, text, bodyStart);
     if (styleEnd !== -1) {
@@ -1557,7 +1607,7 @@ function buildView(text, reading) {
       return;
     }
     let parameterEnd = bodyStart;
-    while (parameterEnd < length && text.charCodeAt(parameterEnd) >= 0x30 && text.charCodeAt(parameterEnd) <= 0x3f) parameterEnd += 1;
+    while (isParameter(parameterEnd, bodyStart)) parameterEnd += 1;
     dropStart(bodyStart, parameterEnd);
   };
 

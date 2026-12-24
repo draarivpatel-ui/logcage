@@ -58,6 +58,40 @@ for (const [label, module] of MODULES) {
     ]) assert.equal(module.redactSecrets(input), input);
   });
 
+  test(label + ' finds a value behind a line break', () => {
+    for (const br of ['\n', '\r\n', '\\n', '\\r\\n', '\\t']) {
+      check(module, [
+        ['Authorization:' + br + ' Token ' + V, 'Authorization:' + br + ' Token ' + R],
+        ['Authorization: ' + br + '"' + V + '"', 'Authorization: ' + br + '"' + R + '"'],
+        ['Authorization' + br + ' = ' + V, 'Authorization' + br + ' = ' + R],
+        ['"password"' + br + ': "' + V + ' x"', '"password"' + br + ': "' + R + '"'],
+        ['password' + br + ' := ' + V, null],
+        ['api_key: ' + br + '  "' + V + ' x"', 'api_key: ' + br + '  "' + R + '"'],
+        ['api_key:' + br + '  ' + V + ' x', 'api_key:' + br + '  ' + R + ' x']
+      ].filter(([, expected]) => expected));
+      for (const name of ['Token', 'Bearer', 'Basic', 'Custom Token']) {
+        if (br === '\\t' || name.includes(' ')) continue;
+        check(module, [['Authorization: ' + name + br + ' ' + V + ' x', 'Authorization: ' + name + br + ' ' + R + ' x']]);
+      }
+    }
+    assert.equal(module.redactSecrets('pass\nword=' + V), 'pass\nword=' + R);
+    assert.equal(module.redactSecrets('Cookie:\r\n sid=' + V + '; a=b\r\nHost: x'), 'Cookie:\r\n ' + R + '\r\nHost: x');
+  });
+
+  test(label + ' leaves the next line alone where it is no value', () => {
+    for (const input of [
+      'Authorization:\r\nHost: a.test', 'Authorization: Token\r\nX-Request-Id: ' + V, 'Authorization: Bearer\n    at handler (/srv/app/index.js:10:3)',
+      'Enter password:\nWelcome bob', 'token:\n  name: ' + V + '\n  value: x', 'secret:\n  "name": "x"', 'password:\n\n' + V, 'authorization:\nrequired', 'token\nid: 5'
+    ]) assert.equal(module.redactSecrets(input), input);
+  });
+
+  test(label + ' finds a separator behind a code that was cut off', () => {
+    for (const code of ['\x1b[3', '\x1b[1;3', '\x9b3']) {
+      assert.equal(module.redactSecrets('password' + code + '=' + V), 'password' + code + '=' + R);
+      assert.equal(module.redactSecrets('Authorization' + code + ': ' + V), 'Authorization' + code + ': ' + R);
+    }
+  });
+
   test(label + ' masks a value in brackets without a doubled bracket', () => {
     check(module, [
       ['Authorization: [abc123def456]', 'Authorization: ' + R],
