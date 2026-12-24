@@ -146,7 +146,7 @@ test('TypeScript declarations include security-critical option documentation', (
 test('package manifest has zero runtime dependencies and points at the public repository', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   assert.equal(pkg.name, 'logcage');
-  assert.equal(pkg.version, '1.0.3');
+  assert.equal(pkg.version, '1.0.4');
   assert.deepEqual(pkg.dependencies, {});
   assert.ok(Object.keys(pkg.devDependencies || {}).includes('fast-check'));
   for (const name of Object.keys(pkg.devDependencies || {})) {
