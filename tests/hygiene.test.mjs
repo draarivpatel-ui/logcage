@@ -203,6 +203,7 @@ test('npm tarball holds the public files and nothing else', () => {
     'cjs/index.cjs',
     'package.json',
     'src/index.mjs',
+    'types/index.d.cts',
     'types/index.d.ts'
   ]);
 });
