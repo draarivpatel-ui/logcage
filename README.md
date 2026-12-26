@@ -40,7 +40,7 @@ const log = createLogCage({
 const line = log.json('info', 'user completed checkout', {
   userId: 1234,
   email: 'person@example.test',
-  userAgent: req.headers['user-agent']
+  userAgent: 'ExampleClient/1.0'
 });
 
 process.stdout.write(line + '\n');
