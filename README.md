@@ -14,7 +14,7 @@ Zero-dependency CWE-117 log injection, terminal escape sanitization and automati
 - **Secret masking.** Authorization tokens, cookies, URL userinfo, JWTs, PEM private key blocks, common vendor token shapes and caller-supplied secrets are replaced with `[REDACTED]`.
 - **Structured defense.** Sensitive keys are redacted, dangerous object keys are omitted, circular references are bounded, and depth, key, array and node limits are enforced.
 
-**Tests:** 926 passing with `npm test` (Node 18+).
+**Tests:** 961 passing with `npm test` (Node 18+).
 
 ## Install
 

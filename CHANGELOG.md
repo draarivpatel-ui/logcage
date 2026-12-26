@@ -2,6 +2,13 @@
 
 This project follows [Semantic Versioning](https://semver.org/). Versions before 1.0.2 are described in the commit history.
 
+## 1.0.5 - 2026-12-26
+
+### Fixed
+
+- TypeScript now resolves the CommonJS declarations for `require` and keeps the ES module declarations for imports.
+- The README quick start example now uses a literal user agent, so it runs as written.
+
 ## 1.0.4 - 2026-12-24
 
 ### Security
