@@ -163,11 +163,15 @@ test('package manifest module entry points are exact', () => {
   assert.equal(pkg.main, './cjs/index.cjs');
   assert.equal(pkg.module, './src/index.mjs');
   assert.equal(pkg.types, './types/index.d.ts');
-  assert.deepEqual(pkg.exports['.'], {
-    types: './types/index.d.ts',
-    import: './src/index.mjs',
-    require: './cjs/index.cjs'
+  const entry = pkg.exports['.'];
+  // import comes first, so a bundler that sets both conditions keeps the ES module.
+  assert.equal(Object.keys(entry)[0], 'import');
+  assert.deepEqual(entry, {
+    import: { types: './types/index.d.ts', default: './src/index.mjs' },
+    require: { types: './types/index.d.cts', default: './cjs/index.cjs' }
   });
+  assert.equal(fs.readFileSync(path.join(root, entry.require.types), 'utf8'),
+    fs.readFileSync(path.join(root, entry.import.types), 'utf8'));
 });
 
 test('package test script uses the explicit cross-platform glob', () => {
