@@ -143,6 +143,38 @@ test('TypeScript declarations include security-critical option documentation', (
   }
 });
 
+test('strict TypeScript compile fixture covers ESM import, CommonJS require and every public export', () => {
+  const dir = path.join(root, 'tests', 'types');
+  const esmFixture = fs.readFileSync(path.join(dir, 'esm.ts'), 'utf8');
+  const ctsFixture = fs.readFileSync(path.join(dir, 'cjs.cts'), 'utf8');
+  const jsFixture = fs.readFileSync(path.join(dir, 'require.cjs'), 'utf8');
+  assert.match(esmFixture, /from 'logcage';/);
+  assert.match(ctsFixture, /import logcage = require\('logcage'\);/);
+  assert.match(jsFixture, /require\('logcage'\)/);
+  for (const name of exportNames) {
+    assert.ok(esmFixture.includes(name), 'esm.ts ' + name);
+    assert.ok(ctsFixture.includes(name), 'cjs.cts ' + name);
+  }
+  for (const fixture of [esmFixture, ctsFixture, jsFixture]) {
+    assert.match(fixture, /wrapConsole\(\)/);
+    assert.match(fixture, /formatSafeJsonLog\('info', 'message'\)/);
+  }
+  const config = JSON.parse(fs.readFileSync(path.join(dir, 'tsconfig.json'), 'utf8'));
+  assert.equal(config.compilerOptions.strict, true);
+  assert.equal(config.compilerOptions.noEmit, true);
+  assert.deepEqual(config.compilerOptions.types, []);
+  assert.deepEqual(config.files, ['expect.d.ts', 'esm.ts', 'cjs.cts', 'require.cjs']);
+});
+
+test('TypeScript compile fixture runs in CI with a compiler that is not a package dependency', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const ci = fs.readFileSync(path.join(root, '.github', 'workflows', 'ci.yml'), 'utf8');
+  assert.match(pkg.scripts['check:types'], /^npx --yes -p typescript@\d+\.\d+\.\d+ tsc -p tests\/types\/tsconfig\.json$/);
+  assert.match(ci, /tsc -p tests\/types\/tsconfig\.json/);
+  assert.equal(pkg.dependencies.typescript, undefined);
+  assert.equal((pkg.devDependencies || {}).typescript, undefined);
+});
+
 test('package manifest has zero runtime dependencies and points at the public repository', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   assert.equal(pkg.name, 'logcage');

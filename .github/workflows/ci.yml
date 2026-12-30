@@ -34,6 +34,28 @@ jobs:
         shell: bash
         run: npm pack --dry-run
 
+  types:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        typescript: [5.9.3, 7.1.2]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      # The compiler is fetched for this step only. It is not a package dependency.
+      - name: Compile strict TypeScript fixture
+        run: npx --yes -p typescript@${{ matrix.typescript }} tsc -p tests/types/tsconfig.json
+
   fuzz:
     permissions:
       contents: read

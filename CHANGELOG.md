@@ -2,6 +2,12 @@
 
 This project follows [Semantic Versioning](https://semver.org/). Versions before 1.0.2 are described in the commit history.
 
+## Unreleased
+
+### Added
+
+- A strict TypeScript compile fixture in `tests/types` checks the published declarations for `import` and `require`, including every exported function, every option and the `formatSafeJsonLog` and `LogCage.json` overloads. Run it with `npm run check:types`. CI runs it with TypeScript 5.9.3 and 7.1.2. TypeScript is fetched for the check only and is not a package dependency.
+
 ## 1.0.5 - 2026-12-26
 
 ### Fixed

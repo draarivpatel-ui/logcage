@@ -21,8 +21,11 @@ npm test              # node --test tests/*.test.mjs
 npm ci
 npm run test:fuzz
 node scripts/build-cjs.mjs --check
+npm run check:types   # strict TypeScript compile fixture
 npm pack --dry-run
 ```
+
+`npm run check:types` compiles the fixtures in `tests/types` with `strict` on and no emit. It fetches a pinned TypeScript through `npx` for that run only, so TypeScript is not a dependency or devDependency. CI runs the same check with TypeScript 5.9.3 and 7.1.2. When you change `types/index.d.ts`, update the fixtures in the same commit: they pin every exported function and every option key, so a new or removed option fails the check until the fixture lists it.
 
 The suite covers CWE-117 input, terminal escape sequences, Unicode spoofing controls, secret and PII redaction, structured records, circular and oversized inputs, deterministic performance bounds, ESM/CJS parity, TypeScript declaration surface and repository hygiene. A change is not done until every test passes.
 
@@ -37,6 +40,7 @@ cjs/index.cjs         generated CommonJS entry point
 types/index.d.ts      strict TypeScript declarations
 tests/*.test.mjs      node:test suites
 tests/helpers.mjs     shared fixtures and assertion helpers
+tests/types/          strict TypeScript compile fixtures for import and require
 ```
 
 ## How to propose a change

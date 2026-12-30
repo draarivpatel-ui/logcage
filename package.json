@@ -41,7 +41,8 @@
     "test": "node --test tests/*.test.mjs",
     "test:fuzz": "node --test test/fuzz.test.js",
     "build:cjs": "node scripts/build-cjs.mjs",
-    "check:cjs": "node scripts/build-cjs.mjs --check"
+    "check:cjs": "node scripts/build-cjs.mjs --check",
+    "check:types": "npx --yes -p typescript@7.1.2 tsc -p tests/types/tsconfig.json"
   },
   "engines": {
     "node": ">=18"
